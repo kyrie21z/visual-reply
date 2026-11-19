@@ -1259,32 +1259,18 @@ console.log(JSON.stringify({ ok: true, result: out }));
 """
 
 
-def run_table_ui(page: str, payload: dict, workdir: Path) -> dict:
-    """抽出 PAGE_HTML 里的表格 DOM 渲染与事件绑定代码，在模拟 DOM 的 node vm 沙箱里实跑。"""
+def _run_node_driver(
+    driver_src: str, code_src: str, payload: dict, workdir: Path, prefix: str, missing_msg: str
+) -> dict:
     node = shutil.which("node")
     if not node:
-        return {"ok": False, "error": "node 未安装，无法跑表格 UI 断言"}
-    t_start = "/* ==== VR_TABLE_CORE_START ==== */"
-    t_end = "/* ==== VR_TABLE_CORE_END ==== */"
-    if t_start not in page or t_end not in page:
-        return {"ok": False, "error": "PAGE_HTML 缺少表格核心标记"}
-    esc_block = "function escapeHtml" + page.split("function escapeHtml", 1)[1].split("function toText", 1)[0]
-    core_block = page.split(t_start, 1)[1].split(t_end, 1)[0]
-    drawer_block = "function registerDrawer" + page.split("function registerDrawer", 1)[1].split("/* ---------- Visual Canvas ---------- */", 1)[0]
-    ui_start = "/* ==== VR_TABLE_UI_START ==== */"
-    if ui_start in page:
-        ui_block = page.split(ui_start, 1)[1].split("function chartDrawerKeys", 1)[0]
-    else:
-        ui_block = "function tableRowKey" + page.split("function tableRowKey", 1)[1].split("function chartDrawerKeys", 1)[0]
-
-    bundle = "\n".join([esc_block, core_block, drawer_block, ui_block])
-    code_path = workdir / "table_ui.js"
-    data_path = workdir / "table_ui_payload.json"
-    driver_path = workdir / "table_ui_driver.js"
-    code_path.write_text(bundle, encoding="utf-8")
+        return {"ok": False, "error": missing_msg}
+    code_path = workdir / f"{prefix}.js"
+    data_path = workdir / f"{prefix}_payload.json"
+    driver_path = workdir / f"{prefix}_driver.js"
+    code_path.write_text(code_src, encoding="utf-8")
     data_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    driver_path.write_text(TABLE_UI_DRIVER, encoding="utf-8")
-
+    driver_path.write_text(driver_src, encoding="utf-8")
     try:
         proc = subprocess.run(
             [node, str(driver_path), str(code_path), str(data_path)],
@@ -1300,37 +1286,36 @@ def run_table_ui(page: str, payload: dict, workdir: Path) -> dict:
         return {"ok": False, "error": f"node 输出无法解析: {out[:200]} {err}"}
 
 
+def run_table_ui(page: str, payload: dict, workdir: Path) -> dict:
+    """抽出 PAGE_HTML 里的表格 DOM 渲染与事件绑定代码，在模拟 DOM 的 node vm 沙箱里实跑。"""
+    t_start = "/* ==== VR_TABLE_CORE_START ==== */"
+    t_end = "/* ==== VR_TABLE_CORE_END ==== */"
+    u_start = "/* ==== VR_TABLE_UI_START ==== */"
+    u_end = "/* ==== VR_TABLE_UI_END ==== */"
+    if t_start not in page or t_end not in page:
+        return {"ok": False, "error": "PAGE_HTML 缺少表格核心标记"}
+    if u_start not in page or u_end not in page:
+        return {"ok": False, "error": "PAGE_HTML 缺少表格 UI 标记"}
+    esc_block = "function escapeHtml" + page.split("function escapeHtml", 1)[1].split("function toText", 1)[0]
+    core_block = page.split(t_start, 1)[1].split(t_end, 1)[0]
+    drawer_block = "function registerDrawer" + page.split("function registerDrawer", 1)[1].split("/* ---------- Visual Canvas ---------- */", 1)[0]
+    ui_block = page.split(u_start, 1)[1].split(u_end, 1)[0]
+    bundle = "\n".join([esc_block, core_block, drawer_block, ui_block])
+    return _run_node_driver(
+        TABLE_UI_DRIVER, bundle, payload, workdir, "table_ui", "node 未安装，无法跑表格 UI 断言"
+    )
+
+
 def run_table_core(page: str, payload: dict, workdir: Path) -> dict:
     """抽出 PAGE_HTML 里的纯表格核心，在本机 node 的 vm 沙箱里实跑。"""
-    node = shutil.which("node")
-    if not node:
-        return {"ok": False, "error": "node 未安装，无法跑表格断言"}
     start = "/* ==== VR_TABLE_CORE_START ==== */"
     end = "/* ==== VR_TABLE_CORE_END ==== */"
     if start not in page or end not in page:
         return {"ok": False, "error": "PAGE_HTML 缺少表格核心标记"}
     core = page.split(start, 1)[1].split(end, 1)[0]
-
-    core_path = workdir / "table_core.js"
-    data_path = workdir / "table_payload.json"
-    driver_path = workdir / "table_driver.js"
-    core_path.write_text(core, encoding="utf-8")
-    data_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    driver_path.write_text(TABLE_DRIVER, encoding="utf-8")
-
-    try:
-        proc = subprocess.run(
-            [node, str(driver_path), str(core_path), str(data_path)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"ok": False, "error": f"node 执行异常: {exc}"}
-    out = proc.stdout.decode("utf-8", errors="replace").strip()
-    try:
-        return json.loads(out)
-    except ValueError:
-        err = proc.stderr.decode("utf-8", errors="replace")[:300]
-        return {"ok": False, "error": f"node 输出无法解析: {out[:200]} {err}"}
+    return _run_node_driver(
+        TABLE_DRIVER, core, payload, workdir, "table", "node 未安装，无法跑表格断言"
+    )
 
 
 CHART_DRIVER = r"""
@@ -3035,9 +3020,9 @@ def main() -> int:
         ]
         filter_rows = [
             {"id": "ext1", "model": "Ext-1", "acc": 68.0, "lat": 85.0, "tags": ["baseline"]},
-            {"id": "base", "model": "F0-Base", "acc": 70.2, "lat": 90.0,
+            {"id": "base", "model": "Base-A", "acc": 70.2, "lat": 90.0,
              "category": "baseline", "is_baseline": True},
-            {"id": "m1", "model": "Ours-S1", "acc": 76.5, "lat": 95.0,
+            {"id": "m1", "model": "Model-A", "acc": 76.5, "lat": 95.0,
              "tags": ["main", "main"], "divider_before": True},
             {"id": "a1", "model": "Abl-NoReg", "acc": 74.1, "lat": 80.0,
              "tags": ["ablation"], "divider_before": True},
@@ -3156,11 +3141,11 @@ def main() -> int:
         csv_vis = exp_out.get("csv") or ""
         check("可见切片导出仅包含筛选后行、使用切片排名且首行不输出多余 midrule",
               exp_out.get("rows") == ["a1", "a2"]
-              and "Ours-S1" not in latex_vis and "F0-Base" not in latex_vis
+              and "Model-A" not in latex_vis and "Base-A" not in latex_vis
               and "\\textbf{74.1}" in latex_vis and "\\underline{72.3}" in latex_vis
               and latex_vis.count("\\midrule") == 1
-              and "**74.1**" in md_vis and "Ours-S1" not in md_vis
-              and "Abl-NoReg" in csv_vis and "F0-Base" not in csv_vis,
+              and "**74.1**" in md_vis and "Model-A" not in md_vis
+              and "Abl-NoReg" in csv_vis and "Base-A" not in csv_vis,
               f"rows={exp_out.get('rows')} latex={latex_vis!r}")
 
         rec_keep = run_table_core(page, {
@@ -3224,7 +3209,7 @@ def main() -> int:
               str(tip_pos_res))
 
         xss_note = '<img src=x onerror=alert(1)>" onmouseover="alert(2) & \'raw\''
-        recipe_note = "S1_T30 1xViT + 共享 Adapter 蒸馏 (MLP)\n表 2 主方法对比"
+        recipe_note = "1x Backbone + Shared Adapter Distill (MLP)\n主表方法对比"
         ui_res = run_table_ui(page, {
             "section": {
                 "type": "table",
@@ -3234,8 +3219,8 @@ def main() -> int:
                     {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
                 ],
                 "rows": [
-                    {"id": "ours_s2b",
-                     "model": {"value": "Ours (Stage-2b)", "note": recipe_note},
+                    {"id": "model_b",
+                     "model": {"value": "Model-B", "note": recipe_note},
                      "acc": 78.4,
                      "details": "Full recipe provenance"},
                     {"id": "xss_row",
@@ -3283,7 +3268,7 @@ def main() -> int:
         check("点击含 note 与 details 的行不拦截 data-drawer 抽屉打开且自动收起 .tbl-tip",
               drawer_click.get("clickAccepted") is True
               and drawer_click.get("drawerOpen") is True
-              and drawer_click.get("drawerTitle") == "Ours (Stage-2b)"
+              and drawer_click.get("drawerTitle") == "Model-B"
               and drawer_click.get("tipHidden") is True,
               str(ui_res))
 
@@ -3742,11 +3727,11 @@ def main() -> int:
                         {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
                     ],
                     "rows": [
-                        {"id": "base", "model": "F0-Base", "acc": 70.2,
+                        {"id": "base", "model": "Base-A", "acc": 70.2,
                          "category": "baseline", "is_baseline": True},
-                        {"id": "ours", "model": "Ours-Main", "acc": 76.8,
+                        {"id": "ours", "model": "Model-Main", "acc": 76.8,
                          "tags": ["main"], "divider_before": True},
-                        {"id": "abl", "model": "Ours-Abl", "acc": 74.1,
+                        {"id": "abl", "model": "Model-Abl", "acc": 74.1,
                          "tags": ["ablation"], "divider_before": True},
                     ],
                 },

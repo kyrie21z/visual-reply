@@ -4477,6 +4477,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       syncTableControls(card, state);
     });
   }
+/* ==== VR_TABLE_UI_END ==== */
 
   function chartDrawerKeys(pane, sec, kind, state) {
     if (kind === 'bar' || kind === 'line') {
