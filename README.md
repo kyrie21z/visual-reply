@@ -76,7 +76,11 @@ no CDN, no extra dependency. On desktop the canvas uses a two-column grid; secti
 `"span": 1` sit side by side and collapse to one column in split view or below 960 px.
 
 - **Table** — click a header to sort (missing values always sink to the bottom); the
-  search box filters rows while keeping focus. `设为基准` switches the baseline row in
+  search box filters rows while keeping focus. Optional `filters`, `filter_presets`,
+  `default_filters`, and row `tags` (`category` fallback) add a compact pill bar with
+  `置顶参照基线` retention when active filters exclude the baseline; best/second ranks
+  and `LaTeX` / `Markdown` / `CSV` exports always operate on the currently visible rows,
+  and filter state survives live SSE refreshes. `设为基准` switches the baseline row in
   place and recomputes every Δ badge without opening the drawer; clicking the row itself
   opens the Inspector. `LaTeX` emits a `booktabs` table (`\toprule`, `\midrule`,
   `\textbf`, `\underline`, `\multicolumn`), `Markdown` and `CSV` escape per RFC 4180.
@@ -186,7 +190,7 @@ JSON
   health dot, `📊`, update count and relative age. Hover for `★/☆` pin, `改` rename and
   `◫` split; the split target list gets its own *实时面板* group.
 - **In-place refresh.** When a `event: board` frame arrives for the board you are
-  currently viewing, only that pane re-renders — scroll position, table sort/search/
+  currently viewing, only that pane re-renders — scroll position, table sort/search/filter/
   baseline, hidden chart series, topology zoom and the open Inspector drawer all
   survive. Other panes only see the rail dot update.
 - **Inline table meters.** `"bar": true` on a column or cell draws a progress meter,
@@ -385,7 +389,8 @@ Everything except `type` is optional.
 | `edge.label` | ≤ 10 chars | Capsule label; over 14 chars raises a warning |
 | `span` (section) | `1` `2` | Two-column grid: one column or full width |
 | `columns[]` | `key`, `label`, `align`, `highlight`, `higher_is_better`, `decimals`, `unit`, `delta_unit`, `bar`, `max` | Table column spec; `higher_is_better` drives best/second marks and Δ tone; `bar: true` renders an inline meter, `max` sets the full-bar value |
-| `rows[]` | `id`, `cells`, `is_baseline`, `emphasis`, `divider_before`, `details`, `files` | A cell is a primitive or `{value, display, note, status, bar, max, sub}`; `sub` is a small sub-line, exports use the numeric value only |
+| `rows[]` | `id`, `cells`, `is_baseline`, `emphasis`, `divider_before`, `tags`, `category`, `details`, `files` | A cell is a primitive or `{value, display, note, status, bar, max, sub}`; `sub` is a small sub-line, exports use the numeric value only; `tags` (or string `category` fallback) power filtering and are omitted from auto-inferred columns |
+| `filters` / `filter_presets` / `default_filters` | `[{key, label}]` / `[{key, label, values}]` / `string[]` | Optional category filter bar on `table` sections; omitted = no filter bar; visible ranks and exports update over filtered rows |
 | `chart_type` | `bar` `line` `scatter` `heatmap` | Defaults to `bar` |
 
 A top-level `{ "headline": …, "nodes": [...], "edges": [...] }` is accepted as a

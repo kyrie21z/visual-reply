@@ -421,9 +421,43 @@ body.mode-html #canvas-pane { display: none !important; }
 .tbl-btn {
   font-size: 11.5px; line-height: 1; padding: 5px 9px; border-radius: 7px;
   background: var(--bg-elev); border: 1px solid var(--border-strong); color: var(--fg-muted);
+  transition: transform 100ms cubic-bezier(0.23, 1, 0.32, 1), background-color 90ms ease, border-color 90ms ease, color 90ms ease;
 }
 .tbl-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.tbl-btn:active { transform: scale(0.97); }
 .tbl-btn[aria-pressed="true"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
+.tbl-filter-bar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--bg-elev);
+}
+.tbl-filter-sep { width: 1px; height: 14px; background: var(--border-strong); margin: 0 2px; }
+.tbl-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 999px; font-size: 11.5px; line-height: 1.2; font-weight: 500;
+  color: var(--fg-muted); background: var(--bg-soft); border: 1px solid var(--border-strong);
+  transition: transform 100ms cubic-bezier(0.23, 1, 0.32, 1), background-color 90ms ease, border-color 90ms ease, color 90ms ease;
+}
+.tbl-pill:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.tbl-pill:active { transform: scale(0.97); }
+.tbl-pill[aria-pressed="true"] {
+  color: var(--accent); font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-soft);
+}
+.tbl-pill-count { font-size: 10.5px; opacity: .75; font-variant-numeric: tabular-nums; }
+.tbl-pin-base { margin-left: auto; }
+.tbl-pin-base:hover {
+  color: var(--warn); border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.tbl-pin-base[aria-pressed="true"] {
+  color: var(--warn); font-weight: 600;
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tbl-pill, .tbl-btn { transition: none; }
+  .tbl-pill:active, .tbl-btn:active { transform: none; }
+}
 .tbl-scroll { overflow: auto; max-height: 68vh; }
 .exp-tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; font-variant-numeric: tabular-nums; }
 .exp-tbl thead th {
@@ -444,6 +478,7 @@ body.mode-html #canvas-pane { display: none !important; }
 .exp-tbl tbody tr:hover { background: var(--accent-soft); }
 .exp-tbl tbody tr[data-drawer] { cursor: pointer; }
 .exp-tbl tbody tr.divider td { border-top: 1px solid var(--border-strong); }
+.exp-tbl tbody tr.divider:first-child td { border-top: 0; }
 .exp-tbl tbody tr.emph td { background: color-mix(in srgb, var(--accent) 7%, transparent); font-weight: 600; }
 .exp-tbl tbody tr.is-base td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .tbl-act { width: 72px; white-space: nowrap; }
@@ -1486,6 +1521,8 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
           columns: data.columns, rows: data.rows, groups: data.groups,
           baseline_id: data.baseline_id, show_delta: data.show_delta,
           searchable: data.searchable, caption: data.caption, note: data.note,
+          filters: data.filters, filter_presets: data.filter_presets,
+          default_filters: data.default_filters,
           span: data.span
         });
       }
@@ -1525,6 +1562,10 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     'use strict';
 
     var EPS = 1e-9;
+    var EXCLUDED_AUTO_KEYS = [
+      'id', 'cells', 'details', 'files', 'summary',
+      'is_baseline', 'emphasis', 'divider_before', 'tags', 'category'
+    ];
 
     function finite(v) {
       if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
@@ -1696,12 +1737,226 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
           cols.forEach(function (col) { parts.push(getCell(row, col.key).text); });
         } else {
           Object.keys(row || {}).forEach(function (key) {
-            if (key === 'details' || key === 'files' || key === 'cells') return;
+            if (key === 'details' || key === 'files' || key === 'cells' || key === 'tags' || key === 'category') return;
             parts.push(parseCell(row[key]).text);
           });
         }
         return parts.join(' ').toLowerCase().indexOf(needle) >= 0;
       });
+    }
+
+    function rowTags(row) {
+      var raw = [];
+      if (row && Array.isArray(row.tags) && row.tags.length) {
+        raw = row.tags;
+      } else if (row && typeof row.tags === 'string' && row.tags) {
+        raw = [row.tags];
+      } else if (row && typeof row.category === 'string' && row.category) {
+        raw = [row.category];
+      } else if (row && Array.isArray(row.category) && row.category.length) {
+        raw = row.category;
+      }
+      var out = [];
+      var seen = {};
+      raw.forEach(function (item) {
+        if (item === null || item === undefined) return;
+        var s = String(item).trim();
+        if (!s || seen[s]) return;
+        seen[s] = true;
+        out.push(s);
+      });
+      return out;
+    }
+
+    function inferColumns(columns, rows) {
+      var cols = (Array.isArray(columns) ? columns : []).map(function (col) {
+        if (typeof col === 'string') return { key: col, label: col };
+        return col;
+      }).filter(function (col) { return col && col.key; });
+      if (cols.length) return cols;
+      var list = Array.isArray(rows) ? rows : [];
+      if (list.length && list[0] && typeof list[0] === 'object') {
+        Object.keys(list[0]).forEach(function (key) {
+          if (EXCLUDED_AUTO_KEYS.indexOf(key) >= 0) return;
+          cols.push({ key: key, label: key });
+        });
+      }
+      return cols;
+    }
+
+    function normalizeFilters(filters) {
+      var out = [];
+      var seen = {};
+      (Array.isArray(filters) ? filters : []).forEach(function (item) {
+        var key = '';
+        var label = '';
+        if (typeof item === 'string') {
+          key = item.trim();
+          label = key;
+        } else if (item && typeof item === 'object' && item.key !== undefined && item.key !== null) {
+          key = String(item.key).trim();
+          label = item.label !== undefined && item.label !== null && String(item.label).trim()
+            ? String(item.label).trim() : key;
+        }
+        if (!key || seen[key]) return;
+        seen[key] = true;
+        out.push({ key: key, label: label });
+      });
+      return out;
+    }
+
+    function validateFilterKeys(keys, filters) {
+      var defs = normalizeFilters(filters);
+      if (!defs.length || !Array.isArray(keys)) return [];
+      var allowed = {};
+      defs.forEach(function (f) { allowed[f.key] = true; });
+      var out = [];
+      var seen = {};
+      keys.forEach(function (k) {
+        if (k === null || k === undefined) return;
+        var s = String(k).trim();
+        if (!s || !allowed[s] || seen[s]) return;
+        seen[s] = true;
+        out.push(s);
+      });
+      return out;
+    }
+
+    function normalizeFilterPresets(presets, filters) {
+      var defs = normalizeFilters(filters);
+      if (!defs.length) return [];
+      var out = [];
+      var seen = {};
+      (Array.isArray(presets) ? presets : []).forEach(function (p) {
+        if (!p || typeof p !== 'object') return;
+        var key = p.key !== undefined && p.key !== null ? String(p.key).trim() : '';
+        if (!key || seen[key]) return;
+        var values = validateFilterKeys(p.values, defs);
+        if (!values.length) return;
+        seen[key] = true;
+        var label = p.label !== undefined && p.label !== null && String(p.label).trim()
+          ? String(p.label).trim() : key;
+        out.push({ key: key, label: label, values: values });
+      });
+      return out;
+    }
+
+    function hasMatchingTag(row, activeSet) {
+      var tags = rowTags(row);
+      for (var i = 0; i < tags.length; i++) {
+        if (activeSet[tags[i]]) return true;
+      }
+      return false;
+    }
+
+    function isBaselineExcluded(rows, baselineId, activeFilters) {
+      var baseId = baselineId === null || baselineId === undefined ? '' : String(baselineId);
+      if (!baseId) return false;
+      var active = Array.isArray(activeFilters) ? activeFilters : [];
+      if (!active.length) return false;
+      var list = Array.isArray(rows) ? rows : [];
+      var baseRow = null;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && String(list[i].id) === baseId) { baseRow = list[i]; break; }
+      }
+      if (!baseRow) return false;
+      var activeSet = {};
+      active.forEach(function (k) { activeSet[String(k)] = true; });
+      return !hasMatchingTag(baseRow, activeSet);
+    }
+
+    function filterByTags(rows, activeFilters, opts) {
+      var list = Array.isArray(rows) ? rows : [];
+      var active = Array.isArray(activeFilters) ? activeFilters : [];
+      if (!active.length) return list.slice();
+      var options = opts || {};
+      var baseId = options.baselineId === null || options.baselineId === undefined ? '' : String(options.baselineId);
+      var pinBaseline = !!options.pinBaseline;
+      var activeSet = {};
+      active.forEach(function (k) { activeSet[String(k)] = true; });
+      var baseRow = null;
+      var matched = [];
+      list.forEach(function (row) {
+        if (!row) return;
+        var isBase = baseId && String(row.id) === baseId;
+        if (hasMatchingTag(row, activeSet)) {
+          matched.push(row);
+        } else if (isBase && pinBaseline) {
+          baseRow = row;
+        }
+      });
+      return baseRow ? [baseRow].concat(matched) : matched;
+    }
+
+    function selectRows(opts) {
+      var o = opts || {};
+      var rows = filterByTags(o.rows, o.activeFilters, {
+        baselineId: o.baselineId,
+        pinBaseline: o.pinBaseline
+      });
+      rows = filterRows(rows, o.columns, o.query);
+      if (o.sortKey) {
+        rows = sortRows(rows, o.sortKey, o.sortDir, o.baselineId ? [o.baselineId] : []);
+      }
+      return rows;
+    }
+
+    function countByFilter(rows, filters) {
+      var list = Array.isArray(rows) ? rows : [];
+      var defs = normalizeFilters(filters);
+      var counts = {};
+      defs.forEach(function (f) { counts[f.key] = 0; });
+      list.forEach(function (row) {
+        rowTags(row).forEach(function (tag) {
+          if (Object.prototype.hasOwnProperty.call(counts, tag)) counts[tag] += 1;
+        });
+      });
+      return { total: list.length, counts: counts };
+    }
+
+    function isPresetActive(activeFilters, presetValues) {
+      var active = Array.isArray(activeFilters) ? activeFilters : [];
+      var values = Array.isArray(presetValues) ? presetValues : [];
+      if (!values.length || !active.length) return false;
+      var aSet = {};
+      var aCount = 0;
+      active.forEach(function (k) {
+        var s = String(k);
+        if (!aSet[s]) { aSet[s] = true; aCount += 1; }
+      });
+      var vSet = {};
+      var vCount = 0;
+      values.forEach(function (k) {
+        var s = String(k);
+        if (!vSet[s]) { vSet[s] = true; vCount += 1; }
+      });
+      if (aCount !== vCount) return false;
+      var keys = Object.keys(vSet);
+      for (var i = 0; i < keys.length; i++) {
+        if (!aSet[keys[i]]) return false;
+      }
+      return true;
+    }
+
+    function reconcileFilterState(saved, current) {
+      var cur = current || {};
+      var defs = normalizeFilters(cur.filters);
+      if (!defs.length) {
+        return {
+          activeFilters: [],
+          pinBaseline: saved && typeof saved.pinBaseline === 'boolean' ? saved.pinBaseline : !!cur.pinBaseline
+        };
+      }
+      if (!saved || !saved.hasFilters) {
+        return {
+          activeFilters: validateFilterKeys(cur.activeFilters, defs),
+          pinBaseline: !!cur.pinBaseline
+        };
+      }
+      return {
+        activeFilters: validateFilterKeys(saved.activeFilters, defs),
+        pinBaseline: typeof saved.pinBaseline === 'boolean' ? saved.pinBaseline : !!cur.pinBaseline
+      };
     }
 
     function normalizeRows(rows) {
@@ -1710,6 +1965,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
         Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
         var id = row && row.id !== undefined && row.id !== null ? String(row.id) : '';
         copy.id = id || 'r' + idx;
+        copy.tags = rowTags(row);
         return copy;
       });
     }
@@ -1951,6 +2207,17 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       computeDelta: computeDelta,
       sortRows: sortRows,
       filterRows: filterRows,
+      rowTags: rowTags,
+      inferColumns: inferColumns,
+      normalizeFilters: normalizeFilters,
+      validateFilterKeys: validateFilterKeys,
+      normalizeFilterPresets: normalizeFilterPresets,
+      isBaselineExcluded: isBaselineExcluded,
+      filterByTags: filterByTags,
+      selectRows: selectRows,
+      countByFilter: countByFilter,
+      isPresetActive: isPresetActive,
+      reconcileFilterState: reconcileFilterState,
       normalizeRows: normalizeRows,
       resolveBaselineId: resolveBaselineId,
       normalizeGroups: normalizeGroups,
@@ -3711,6 +3978,48 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     return '<td style="text-align:' + TableCore.alignOf(col, state.rows) + '">' + inner + '</td>';
   }
 
+  function tableVisibleRows(state) {
+    return TableCore.selectRows({
+      rows: state.rows,
+      columns: state.columns,
+      activeFilters: state.activeFilters,
+      query: state.query,
+      sortKey: state.sortKey,
+      sortDir: state.sortDir,
+      baselineId: state.baselineId,
+      pinBaseline: state.pinBaseline
+    });
+  }
+
+  function tableFilterBarHtml(state) {
+    if (!state.filters || !state.filters.length) return '';
+    var meta = TableCore.countByFilter(state.rows, state.filters);
+    var allActive = !state.activeFilters || !state.activeFilters.length;
+    var excluded = TableCore.isBaselineExcluded(state.rows, state.baselineId, state.activeFilters);
+    var html = '<div class="tbl-filter-bar" role="toolbar" aria-label="表格分类筛选">';
+    (state.filterPresets || []).forEach(function (preset) {
+      var pressed = TableCore.isPresetActive(state.activeFilters, preset.values);
+      html += '<button type="button" class="tbl-pill tbl-preset-pill" data-tpreset="' +
+        escapeAttr(preset.key) + '" aria-pressed="' + (pressed ? 'true' : 'false') + '">' +
+        escapeHtml(preset.label) + '</button>';
+    });
+    html += '<button type="button" class="tbl-pill tbl-all-pill" data-tfilter-all="1" aria-pressed="' +
+      (allActive ? 'true' : 'false') + '">全部 <span class="tbl-pill-count">' + meta.total + '</span></button>';
+    html += '<span class="tbl-filter-sep" aria-hidden="true"></span>';
+    state.filters.forEach(function (f) {
+      var pressed = !allActive && state.activeFilters.indexOf(f.key) >= 0;
+      var count = meta.counts[f.key] || 0;
+      html += '<button type="button" class="tbl-pill" data-tfilter="' + escapeAttr(f.key) +
+        '" aria-pressed="' + (pressed ? 'true' : 'false') + '">' + escapeHtml(f.label) +
+        ' <span class="tbl-pill-count">' + count + '</span></button>';
+    });
+    html += '<button type="button" class="tbl-pill tbl-pin-base" data-tact="pin-base" aria-pressed="' +
+      (state.pinBaseline ? 'true' : 'false') + '" title="保留参照基线以维持 Δ 对比"' +
+      (excluded ? '' : ' hidden') + '>置顶参照基线</button>';
+    html += '</div>';
+    return html;
+  }
+
   function tableBodyHtml(state) {
     var baseRow = null;
     if (state.baselineId) {
@@ -3718,16 +4027,14 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
         if (String(state.rows[i].id) === String(state.baselineId)) { baseRow = state.rows[i]; break; }
       }
     }
-    var rows = TableCore.filterRows(state.rows, state.columns, state.query);
-    if (state.sortKey) {
-      rows = TableCore.sortRows(rows, state.sortKey, state.sortDir, state.baselineId ? [state.baselineId] : []);
-    }
+    var rows = tableVisibleRows(state);
+    state.ranks = TableCore.rankColumns(state.columns, rows);
     var html = '';
-    rows.forEach(function (row) {
+    rows.forEach(function (row, rowIdx) {
       var classes = [];
       if (String(row.id) === String(state.baselineId)) classes.push('is-base');
       if (row.emphasis) classes.push('emph');
-      if (row.divider_before) classes.push('divider');
+      if (rowIdx > 0 && row.divider_before) classes.push('divider');
       var key = state.rowKeys[row.id] || '';
       html += '<tr' + (classes.length ? ' class="' + classes.join(' ') + '"' : '') +
         (key ? ' data-drawer="' + key + '"' : '') + '>';
@@ -3748,11 +4055,12 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
   }
 
   function tableExportText(state, kind) {
+    var rows = tableVisibleRows(state);
     if (kind === 'latex') {
-      return TableCore.toLatex(state.columns, state.rows, state.groups, { caption: state.caption });
+      return TableCore.toLatex(state.columns, rows, state.groups, { caption: state.caption });
     }
-    if (kind === 'md') return TableCore.toMarkdown(state.columns, state.rows, {});
-    return TableCore.toCsv(state.columns, state.rows);
+    if (kind === 'md') return TableCore.toMarkdown(state.columns, rows, {});
+    return TableCore.toCsv(state.columns, rows);
   }
 
   function copyText(text) {
@@ -3766,6 +4074,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
   }
 
   function showTableExport(card, state, kind) {
+    state.exportKind = kind;
     var text = tableExportText(state, kind);
     var box = $('.tbl-export-box', card);
     var title = $('.tbl-export-title', card);
@@ -3781,27 +4090,25 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
   }
 
   function renderTable(pane, sec) {
-    var columns = (Array.isArray(sec.columns) ? sec.columns : []).map(function (col) {
-      if (typeof col === 'string') return { key: col, label: col };
-      return col;
-    }).filter(function (col) { return col && col.key; });
     var rawRows = Array.isArray(sec.rows) ? sec.rows : [];
-    if (!columns.length && rawRows.length && rawRows[0] && typeof rawRows[0] === 'object') {
-      Object.keys(rawRows[0]).forEach(function (key) {
-        if (['id', 'cells', 'details', 'files', 'summary', 'is_baseline', 'emphasis', 'divider_before'].indexOf(key) >= 0) return;
-        columns.push({ key: key, label: key });
-      });
-    }
+    var columns = TableCore.inferColumns(sec.columns, rawRows);
     if (!columns.length || !rawRows.length) return '';
     var rows = TableCore.normalizeRows(rawRows);
     var baselineId = TableCore.resolveBaselineId(rows, sec.baseline_id);
+    var filters = TableCore.normalizeFilters(sec.filters);
+    var filterPresets = TableCore.normalizeFilterPresets(sec.filter_presets, filters);
+    var activeFilters = filters.length ? TableCore.validateFilterKeys(sec.default_filters, filters) : [];
     var id = 't' + (++pane.viewer.tableSeq);
     var state = {
       columns: columns, rows: rows, groups: Array.isArray(sec.groups) ? sec.groups : [],
       baselineId: baselineId,
       showDelta: sec.show_delta === undefined ? !!baselineId : !!sec.show_delta,
       searchable: sec.searchable === undefined ? rows.length >= 6 : !!sec.searchable,
-      query: '', sortKey: '', sortDir: 'desc',
+      filters: filters,
+      filterPresets: filterPresets,
+      activeFilters: activeFilters,
+      pinBaseline: true,
+      query: '', sortKey: '', sortDir: 'desc', exportKind: '',
       caption: sec.caption || '', note: sec.note || '',
       rowKeys: {}, decimals: {}, ranks: {}
     };
@@ -3810,7 +4117,6 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
         return TableCore.getCell(row, col.key).num;
       }));
     });
-    state.ranks = TableCore.rankColumns(columns, rows);
     rows.forEach(function (row) {
       var key = tableRowKey(pane, row, columns);
       if (key) state.rowKeys[row.id] = key;
@@ -3826,6 +4132,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       '<button type="button" class="tbl-btn" data-tact="md" title="复制 Markdown 表格">Markdown</button>' +
       '<button type="button" class="tbl-btn" data-tact="csv" title="复制 CSV">CSV</button>' +
       '</div></div>' +
+      tableFilterBarHtml(state) +
       '<div class="tbl-scroll"><table class="exp-tbl">' + tableHeadHtml(state) +
       '<tbody>' + tableBodyHtml(state) + '</tbody></table></div>' +
       (state.note ? '<div class="tbl-note">' + escapeHtml(state.note) + '</div>' : '') +
@@ -3837,20 +4144,60 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     return html;
   }
 
+  function syncTableControls(card, state) {
+    var search = $('.tbl-search', card);
+    if (search && search.value !== state.query) search.value = state.query;
+    $$('th[data-tcol]', card).forEach(function (th) {
+      var active = th.getAttribute('data-tcol') === state.sortKey;
+      th.classList.toggle('sorted', active);
+      var mark = $('.tbl-sort', th);
+      if (mark) mark.textContent = active ? (state.sortDir === 'asc' ? '↑' : '↓') : '';
+    });
+    var deltaBtn = $('[data-tact="delta"]', card);
+    if (deltaBtn) deltaBtn.setAttribute('aria-pressed', state.showDelta ? 'true' : 'false');
+    var allActive = !state.activeFilters || !state.activeFilters.length;
+    var allBtn = $('[data-tfilter-all]', card);
+    if (allBtn) allBtn.setAttribute('aria-pressed', allActive ? 'true' : 'false');
+    $$('[data-tfilter]', card).forEach(function (btn) {
+      var key = btn.getAttribute('data-tfilter');
+      var pressed = !allActive && state.activeFilters.indexOf(key) >= 0;
+      btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+    });
+    $$('[data-tpreset]', card).forEach(function (btn) {
+      var key = btn.getAttribute('data-tpreset');
+      var preset = null;
+      for (var i = 0; i < (state.filterPresets || []).length; i++) {
+        if (state.filterPresets[i].key === key) { preset = state.filterPresets[i]; break; }
+      }
+      var pressed = !!(preset && TableCore.isPresetActive(state.activeFilters, preset.values));
+      btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+    });
+    var pinBtn = $('[data-tact="pin-base"]', card);
+    if (pinBtn) {
+      var excluded = TableCore.isBaselineExcluded(state.rows, state.baselineId, state.activeFilters);
+      pinBtn.hidden = !excluded;
+      pinBtn.setAttribute('aria-pressed', state.pinBaseline ? 'true' : 'false');
+    }
+  }
+
+  function repaintTableCard(card, state) {
+    var tbody = $('tbody', card);
+    if (tbody) tbody.innerHTML = tableBodyHtml(state);
+    syncTableControls(card, state);
+    if (state.exportKind) {
+      var box = $('.tbl-export-box', card);
+      var preview = $('.tbl-export-preview', card);
+      if (box && !box.hidden && preview) {
+        preview.textContent = tableExportText(state, state.exportKind);
+      }
+    }
+  }
+
   function bindTables(pane) {
     $$('.tbl-card', pane.canvasRoot).forEach(function (card) {
       var id = card.getAttribute('data-tbl-id');
       var state = pane.viewer.tables[id];
       if (!state) return;
-      var tbody = $('tbody', card);
-      function syncDeltaButton() {
-        var btn = $('[data-tact="delta"]', card);
-        if (btn) btn.setAttribute('aria-pressed', state.showDelta ? 'true' : 'false');
-      }
-      function repaintBody() {
-        if (tbody) tbody.innerHTML = tableBodyHtml(state);
-        syncDeltaButton();
-      }
       $$('th[data-tcol]', card).forEach(function (th) {
         th.addEventListener('click', function () {
           var key = th.getAttribute('data-tcol');
@@ -3860,28 +4207,58 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
             state.sortKey = key;
             state.sortDir = 'desc';
           }
-          $$('th[data-tcol]', card).forEach(function (other) {
-            var active = other.getAttribute('data-tcol') === state.sortKey;
-            other.classList.toggle('sorted', active);
-            var mark = $('.tbl-sort', other);
-            if (mark) mark.textContent = active ? (state.sortDir === 'asc' ? '↑' : '↓') : '';
-          });
-          repaintBody();
+          repaintTableCard(card, state);
         });
       });
       var search = $('.tbl-search', card);
       if (search) {
         search.addEventListener('input', function () {
           state.query = search.value;
-          repaintBody();
+          repaintTableCard(card, state);
         });
       }
+      $$('[data-tfilter]', card).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var key = btn.getAttribute('data-tfilter') || '';
+          if (!key) return;
+          var next = (state.activeFilters || []).slice();
+          var idx = next.indexOf(key);
+          if (idx >= 0) next.splice(idx, 1);
+          else next.push(key);
+          state.activeFilters = TableCore.validateFilterKeys(next, state.filters);
+          repaintTableCard(card, state);
+        });
+      });
+      var allBtn = $('[data-tfilter-all]', card);
+      if (allBtn) {
+        allBtn.addEventListener('click', function () {
+          state.activeFilters = [];
+          repaintTableCard(card, state);
+        });
+      }
+      $$('[data-tpreset]', card).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var key = btn.getAttribute('data-tpreset') || '';
+          for (var i = 0; i < (state.filterPresets || []).length; i++) {
+            if (state.filterPresets[i].key === key) {
+              state.activeFilters = state.filterPresets[i].values.slice();
+              repaintTableCard(card, state);
+              return;
+            }
+          }
+        });
+      });
       $$('[data-tact]', card).forEach(function (btn) {
         var act = btn.getAttribute('data-tact');
         if (act === 'delta') {
           btn.addEventListener('click', function () {
             state.showDelta = !state.showDelta;
-            repaintBody();
+            repaintTableCard(card, state);
+          });
+        } else if (act === 'pin-base') {
+          btn.addEventListener('click', function () {
+            state.pinBaseline = !state.pinBaseline;
+            repaintTableCard(card, state);
           });
         } else if (act === 'latex' || act === 'md' || act === 'csv') {
           btn.addEventListener('click', function () { showTableExport(card, state, act); });
@@ -3890,6 +4267,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       var close = $('.tbl-export-close', card);
       if (close) {
         close.addEventListener('click', function () {
+          state.exportKind = '';
           var box = $('.tbl-export-box', card);
           if (box) box.hidden = true;
         });
@@ -3901,9 +4279,9 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
         ev.stopPropagation();
         state.baselineId = target.getAttribute('data-base-row') || '';
         state.showDelta = !!state.baselineId;
-        repaintBody();
+        repaintTableCard(card, state);
       });
-      syncDeltaButton();
+      syncTableControls(card, state);
     });
   }
 
@@ -5312,7 +5690,10 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
         sortDir: state.sortDir || 'desc',
         query: state.query || '',
         baselineId: state.baselineId || '',
-        showDelta: !!state.showDelta
+        showDelta: !!state.showDelta,
+        hasFilters: !!(state.filters && state.filters.length),
+        activeFilters: Array.isArray(state.activeFilters) ? state.activeFilters.slice() : [],
+        pinBaseline: state.pinBaseline !== false
       });
     });
     sortedNumericIds(Object.keys(pane.viewer.charts || {})).forEach(function (id) {
@@ -5349,22 +5730,14 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       state.sortKey = saved.sortKey;
       state.sortDir = saved.sortDir;
       state.query = saved.query;
-      state.baselineId = saved.baselineId;
-      state.showDelta = saved.showDelta;
+      state.baselineId = saved.baselineId ? TableCore.resolveBaselineId(state.rows, saved.baselineId) : state.baselineId;
+      state.showDelta = (!saved.baselineId && state.baselineId) ? state.showDelta : saved.showDelta;
+      var reconciled = TableCore.reconcileFilterState(saved, state);
+      state.activeFilters = reconciled.activeFilters;
+      state.pinBaseline = reconciled.pinBaseline;
       var card = $('.tbl-card[data-tbl-id="' + id + '"]', pane.canvasRoot);
       if (!card) return;
-      var search = $('.tbl-search', card);
-      if (search) search.value = state.query;
-      $$('th[data-tcol]', card).forEach(function (th) {
-        var active = th.getAttribute('data-tcol') === state.sortKey;
-        th.classList.toggle('sorted', active);
-        var mark = $('.tbl-sort', th);
-        if (mark) mark.textContent = active ? (state.sortDir === 'asc' ? '↑' : '↓') : '';
-      });
-      var btn = $('[data-tact="delta"]', card);
-      if (btn) btn.setAttribute('aria-pressed', state.showDelta ? 'true' : 'false');
-      var tbody = $('tbody', card);
-      if (tbody) tbody.innerHTML = tableBodyHtml(state);
+      repaintTableCard(card, state);
     });
     sortedNumericIds(Object.keys(pane.viewer.charts || {})).forEach(function (id, index) {
       var state = pane.viewer.charts[id];

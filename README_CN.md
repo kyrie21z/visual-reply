@@ -65,9 +65,12 @@ Visual Reply 强制两级信息密度：**首屏不出现长句**——只有数
 自动回落单列。
 
 - **表格**：点表头排序（缺失值无论升降序都沉底），搜索框只重绘 `tbody`，输入焦点不丢；
-  `设为基准` 就地切换基准行并重算所有 Δ，不打开抽屉，点行本身才进 Inspector。`LaTeX`
-  输出 `booktabs`（`\toprule` / `\midrule` / `\textbf` / `\underline` / `\multicolumn`），
-  `Markdown` 与 `CSV` 按 RFC 4180 转义；剪贴板不可用时，导出内容始终保留在表格下方的预览框。
+  可选配置 `filters` / `filter_presets` / `default_filters` 与行级 `tags`（或字符串 `category`
+  回退）展示多选分类胶囊条与 `置顶参照基线` 开关，并在当前可见切片上重算最优/次优排名与
+  `LaTeX` / `Markdown` / `CSV` 导出，同时在 SSE 原地刷新时保留筛选状态。`设为基准` 就地切换
+  基准行并重算所有 Δ，不打开抽屉，点行本身才进 Inspector。`LaTeX` 输出 `booktabs`
+  （`\toprule` / `\midrule` / `\textbf` / `\underline` / `\multicolumn`），`Markdown` 与
+  `CSV` 按 RFC 4180 转义；剪贴板不可用时，导出内容始终保留在表格下方的预览框。
 - **图表**：图例胶囊可点击隐藏系列；折线在 `null` 处拆成多段 SVG 路径；散点可选
   `max_y_min_x` / `max_xy` / `min_xy` 帕累托前沿并自动避让标签；热力按 `max_good` /
   `min_good` / `neutral` 归一化到 0–1 透明度。把 `details` / `files` 挂在系列、散点或热力格上，
@@ -156,7 +159,7 @@ JSON
 - **左栏卡片**：面板与会话共用置顶 / 项目分组，卡片上带健康色点、`📊`、更新次数和相对时间；
   悬停出现 `★/☆` 置顶、`改` 重命名、`◫` 分屏；分屏目标列表里单独有「实时面板」分组。
 - **原地刷新**：收到 `event: board` 时，只有正在看这块面板的窗格才重绘，滚动位置、表格排序 /
-  搜索 / 基准 Δ、图表隐藏系列、拓扑缩放和已打开的 Inspector 抽屉全部保留；其它窗格只更新色点。
+  搜索 / 筛选 / 基准 Δ、图表隐藏系列、拓扑缩放和已打开的 Inspector 抽屉全部保留；其它窗格只更新色点。
 - **行内进度条**：列或单元格写 `"bar": true` 渲染进度条，`max` 为满格值，`sub` 显示小字副行；
   导出 LaTeX / Markdown / CSV 时只取数值。
 - **深链**：`?board=<bid>` 聚焦面板，`?split=board:<bid>` 在右窗格分屏；面板回执里的 `url`
@@ -338,7 +341,8 @@ python3 scripts/server.py --port 18765
 | `span`（card） | `1` `2` | 4 列栅格中的列宽 |
 | `span`（section） | `1` `2` | 两列栅格中占 1 列或整行；分屏 / 窄屏回落整行 |
 | `columns[]` | `key` / `label` / `align` / `highlight` / `higher_is_better` / `decimals` / `unit` / `delta_unit` / `bar` / `max` | 表格列定义；`higher_is_better` 决定最优方向与 Δ 色调；`bar: true` 渲染行内进度条，`max` 为满格值 |
-| `rows[]` | `id` / `cells` / `is_baseline` / `emphasis` / `divider_before` / `details` / `files` | 单元格可写原始值，或 `{value, display, note, status, bar, max, sub}`；`sub` 为小字副行，导出只取数值 |
+| `rows[]` | `id` / `cells` / `is_baseline` / `emphasis` / `divider_before` / `tags` / `category` / `details` / `files` | 单元格可写原始值，或 `{value, display, note, status, bar, max, sub}`；`sub` 为小字副行，导出只取数值；`tags`（或字符串 `category` 回退）用于分类筛选且不参与自动推断列 |
+| `filters` / `filter_presets` / `default_filters` | `[{key, label}]` / `[{key, label, values}]` / `string[]` | 表格可选分类筛选条与预设；不配置时不渲染筛选条，可见切片排名与导出随筛选同步更新 |
 | `chart_type` | `bar` `line` `scatter` `heatmap` | 图表类型，缺省 `bar` |
 | `scores` | `{ "维度": 1..5 }` | 渲染成进度条，不要再写文字形容高低 |
 | `layer` | 从 0 开始的整数 | 缺省时按 edges 拓扑排序自动分层 |

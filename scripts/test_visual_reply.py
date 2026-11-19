@@ -737,6 +737,31 @@ try {
     out.values = (data.rows || []).map(function (r) { return api.getCell(r, data.key); });
   } else if (data.op === 'parse') {
     out.values = (data.cells || []).map(function (raw) { return api.parseCell(raw); });
+  } else if (data.op === 'normalize_rows') {
+    out.rows = api.normalizeRows(data.rows);
+  } else if (data.op === 'infer_columns') {
+    out.columns = api.inferColumns(data.columns, data.rows);
+  } else if (data.op === 'normalize_filters') {
+    var nf = api.normalizeFilters(data.filters);
+    out.filters = nf;
+    out.presets = api.normalizeFilterPresets(data.filter_presets, nf);
+    out.defaults = api.validateFilterKeys(data.default_filters, nf);
+  } else if (data.op === 'select_rows') {
+    var selected = api.selectRows(data);
+    out.rows = selected.map(function (r) { return r.id; });
+    out.ranks = data.columns ? api.rankColumns(data.columns, selected) : {};
+    out.excluded = api.isBaselineExcluded(data.rows, data.baselineId, data.activeFilters);
+  } else if (data.op === 'filter_meta') {
+    out.counts = api.countByFilter(data.rows, data.filters);
+    out.presetActive = api.isPresetActive(data.activeFilters, data.presetValues);
+  } else if (data.op === 'reconcile_filters') {
+    out.state = api.reconcileFilterState(data.saved, data.current);
+  } else if (data.op === 'export_visible') {
+    var vis = api.selectRows(data);
+    out.rows = vis.map(function (r) { return r.id; });
+    out.latex = api.toLatex(data.columns, vis, data.groups, data.opts || {});
+    out.markdown = api.toMarkdown(data.columns, vis, {});
+    out.csv = api.toCsv(data.columns, vis);
   } else {
     out.error = 'unknown op';
   }
@@ -2471,6 +2496,167 @@ def main() -> int:
               and "\\#" in escaped[2] and "\\$" in escaped[2],
               str(escaped))
 
+        filter_cols = [
+            {"key": "model", "label": "Model"},
+            {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
+            {"key": "lat", "label": "Lat", "higher_is_better": False, "decimals": 1},
+        ]
+        filter_defs = [
+            {"key": "baseline", "label": "基线"},
+            {"key": "main", "label": "主方法"},
+            {"key": "ablation", "label": "消融"},
+        ]
+        filter_rows = [
+            {"id": "ext1", "model": "Ext-1", "acc": 68.0, "lat": 85.0, "tags": ["baseline"]},
+            {"id": "base", "model": "F0-Base", "acc": 70.2, "lat": 90.0,
+             "category": "baseline", "is_baseline": True},
+            {"id": "m1", "model": "Ours-S1", "acc": 76.5, "lat": 95.0,
+             "tags": ["main", "main"], "divider_before": True},
+            {"id": "a1", "model": "Abl-NoReg", "acc": 74.1, "lat": 80.0,
+             "tags": ["ablation"], "divider_before": True},
+            {"id": "a2", "model": "Abl-Tiny", "acc": 72.3, "lat": 72.0,
+             "category": "ablation"},
+        ]
+        norm_rows_res = run_table_core(
+            page, {"op": "normalize_rows", "rows": filter_rows}, geo_dir)
+        norm_rows = (norm_rows_res.get("result") or {}).get("rows") or []
+        check("normalizeRows 标准化 tags 并支持 category 字符串回退",
+              len(norm_rows) == 5
+              and norm_rows[1].get("tags") == ["baseline"]
+              and norm_rows[2].get("tags") == ["main"]
+              and norm_rows[4].get("tags") == ["ablation"],
+              str(norm_rows_res))
+
+        infer_auto = run_table_core(page, {
+            "op": "infer_columns",
+            "rows": [{"id": "r0", "model": "M", "acc": 80.0,
+                      "tags": ["main"], "category": "main", "is_baseline": False}],
+        }, geo_dir)
+        infer_keys = [c.get("key") for c in (infer_auto.get("result") or {}).get("columns") or []]
+        check("inferColumns 省略 columns 时自动排除 tags 与 category",
+              infer_keys == ["model", "acc"], str(infer_auto))
+
+        infer_explicit = run_table_core(page, {
+            "op": "infer_columns",
+            "columns": [{"key": "category", "label": "Cat"}, {"key": "acc", "label": "Acc"}],
+            "rows": [{"id": "r0", "category": "main", "acc": 80.0}],
+        }, geo_dir)
+        infer_exp_keys = [c.get("key") for c in (infer_explicit.get("result") or {}).get("columns") or []]
+        check("inferColumns 显式声明 category 列时保留",
+              infer_exp_keys == ["category", "acc"], str(infer_explicit))
+
+        nf_res = run_table_core(page, {
+            "op": "normalize_filters",
+            "filters": filter_defs,
+            "filter_presets": [
+                {"key": "core", "label": "主表", "values": ["baseline", "main", "ghost"]},
+                {"key": "empty", "label": "无效", "values": ["ghost"]},
+            ],
+            "default_filters": ["baseline", "main", "ghost"],
+        }, geo_dir)
+        nf_out = nf_res.get("result") or {}
+        check("normalizeFilters/Presets/default_filters 校验并过滤无效 key",
+              nf_out.get("defaults") == ["baseline", "main"]
+              and len(nf_out.get("presets") or []) == 1
+              and (nf_out.get("presets") or [{}])[0].get("values") == ["baseline", "main"],
+              str(nf_res))
+
+        sel_core = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["baseline", "main"],
+            "baselineId": "base", "pinBaseline": True,
+        }, geo_dir)
+        sel_core_res = sel_core.get("result") or {}
+        check("selectRows 默认主表过滤匹配 baseline + main 且保留原序与可见列排名",
+              sel_core_res.get("rows") == ["ext1", "base", "m1"]
+              and sel_core_res.get("excluded") is False
+              and sel_core_res.get("ranks", {}).get("acc") == {"best": 76.5, "second": 70.2}
+              and sel_core_res.get("ranks", {}).get("lat") == {"best": 85.0, "second": 90.0},
+              str(sel_core))
+
+        sel_abl_pin = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["ablation"],
+            "baselineId": "base", "pinBaseline": True,
+        }, geo_dir)
+        sel_abl_pin_res = sel_abl_pin.get("result") or {}
+        check("selectRows 排除基线且 pinBaseline=true 时置顶基线并重算排名",
+              sel_abl_pin_res.get("rows") == ["base", "a1", "a2"]
+              and sel_abl_pin_res.get("excluded") is True
+              and sel_abl_pin_res.get("ranks", {}).get("acc") == {"best": 74.1, "second": 72.3}
+              and sel_abl_pin_res.get("ranks", {}).get("lat") == {"best": 72.0, "second": 80.0},
+              str(sel_abl_pin))
+
+        sel_abl_nopin = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["ablation"],
+            "baselineId": "base", "pinBaseline": False,
+        }, geo_dir)
+        check("selectRows pinBaseline=false 时不包含被排除的基线",
+              (sel_abl_nopin.get("result") or {}).get("rows") == ["a1", "a2"],
+              str(sel_abl_nopin))
+
+        sel_all_query = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": [], "query": "abl-",
+            "baselineId": "base", "pinBaseline": True,
+            "sortKey": "acc", "sortDir": "asc",
+        }, geo_dir)
+        check("selectRows 空 activeFilters 视为全部并在其上叠加搜索与排序",
+              (sel_all_query.get("result") or {}).get("rows") == ["a2", "a1"]
+              and (sel_all_query.get("result") or {}).get("excluded") is False,
+              str(sel_all_query))
+
+        meta_res = run_table_core(page, {
+            "op": "filter_meta", "rows": filter_rows, "filters": filter_defs,
+            "activeFilters": ["main", "baseline"], "presetValues": ["baseline", "main"],
+        }, geo_dir)
+        meta_out = meta_res.get("result") or {}
+        check("countByFilter 统计各分类行数且 isPresetActive 顺序无关",
+              meta_out.get("counts") == {"total": 5, "counts": {"baseline": 2, "main": 1, "ablation": 2}}
+              and meta_out.get("presetActive") is True,
+              str(meta_res))
+
+        exp_vis = run_table_core(page, {
+            "op": "export_visible", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["ablation"],
+            "baselineId": "base", "pinBaseline": False,
+            "sortKey": "acc", "sortDir": "desc",
+        }, geo_dir)
+        exp_out = exp_vis.get("result") or {}
+        latex_vis = exp_out.get("latex") or ""
+        md_vis = exp_out.get("markdown") or ""
+        csv_vis = exp_out.get("csv") or ""
+        check("可见切片导出仅包含筛选后行、使用切片排名且首行不输出多余 midrule",
+              exp_out.get("rows") == ["a1", "a2"]
+              and "Ours-S1" not in latex_vis and "F0-Base" not in latex_vis
+              and "\\textbf{74.1}" in latex_vis and "\\underline{72.3}" in latex_vis
+              and latex_vis.count("\\midrule") == 1
+              and "**74.1**" in md_vis and "Ours-S1" not in md_vis
+              and "Abl-NoReg" in csv_vis and "F0-Base" not in csv_vis,
+              f"rows={exp_out.get('rows')} latex={latex_vis!r}")
+
+        rec_keep = run_table_core(page, {
+            "op": "reconcile_filters",
+            "saved": {"hasFilters": True, "activeFilters": ["ablation", "removed"], "pinBaseline": False},
+            "current": {"filters": filter_defs, "activeFilters": ["baseline", "main"], "pinBaseline": True},
+        }, geo_dir)
+        rec_all = run_table_core(page, {
+            "op": "reconcile_filters",
+            "saved": {"hasFilters": True, "activeFilters": [], "pinBaseline": True},
+            "current": {"filters": filter_defs, "activeFilters": ["baseline", "main"], "pinBaseline": True},
+        }, geo_dir)
+        rec_upgrade = run_table_core(page, {
+            "op": "reconcile_filters",
+            "saved": {"hasFilters": False, "activeFilters": [], "pinBaseline": False},
+            "current": {"filters": filter_defs, "activeFilters": ["baseline", "main"], "pinBaseline": True},
+        }, geo_dir)
+        check("reconcileFilterState 跨 SSE 刷新保留有效筛选、全部态与 pinBaseline，并对新加 filters 采用默认预设",
+              (rec_keep.get("result") or {}).get("state") == {"activeFilters": ["ablation"], "pinBaseline": False}
+              and (rec_all.get("result") or {}).get("state") == {"activeFilters": [], "pinBaseline": True}
+              and (rec_upgrade.get("result") or {}).get("state") == {"activeFilters": ["baseline", "main"], "pinBaseline": True},
+              f"keep={rec_keep} all={rec_all} upg={rec_upgrade}")
+
         print("\n[16d] 图表核心（Node VM）")
         scale_case = run_chart_core(page, {
             "op": "scale", "min": 0, "max": 100, "ticks": 5, "includeZero": True}, geo_dir)
@@ -2880,8 +3066,67 @@ def main() -> int:
                       "function bindTables", "function bindCharts", "toLatex", "toMarkdown",
                       "toCsv", "tbl-base-btn", "tbl-export-preview", "chart-tip", "chart-pill",
                       "cv-sections", '.cv-section[data-span="1"]', "--vc-0", "prose-card",
-                      "navigator.clipboard", "data-tcol", "data-tact", "hiddenSeries"):
+                      "navigator.clipboard", "data-tcol", "data-tact", "hiddenSeries",
+                      "tbl-filter-bar", "tbl-pill", "tbl-pin-base", "tbl-pill-count",
+                      "data-tfilter", "data-tpreset", "data-tfilter-all", "置顶参照基线",
+                      "TableCore.selectRows", "TableCore.reconcileFilterState",
+                      "TableCore.inferColumns", "TableCore.countByFilter",
+                      "rowIdx > 0 && row.divider_before",
+                      ".exp-tbl tbody tr.divider:first-child td",
+                      ".tbl-pill:active", "activeFilters", "pinBaseline",
+                      "filters: data.filters"):
             check(f"v6 页面包含 {token}", token in sci_page)
+
+        filtered_canvas = {
+            "headline": "带分类筛选的实验对比表",
+            "sections": [
+                {
+                    "type": "table",
+                    "title": "主表与消融",
+                    "baseline_id": "base",
+                    "filters": [
+                        {"key": "baseline", "label": "基线方法"},
+                        {"key": "main", "label": "主方法"},
+                        {"key": "ablation", "label": "消融实验"},
+                    ],
+                    "filter_presets": [
+                        {"key": "core", "label": "主表", "values": ["baseline", "main"]},
+                    ],
+                    "default_filters": ["baseline", "main"],
+                    "columns": [
+                        {"key": "model", "label": "Model"},
+                        {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
+                    ],
+                    "rows": [
+                        {"id": "base", "model": "F0-Base", "acc": 70.2,
+                         "category": "baseline", "is_baseline": True},
+                        {"id": "ours", "model": "Ours-Main", "acc": 76.8,
+                         "tags": ["main"], "divider_before": True},
+                        {"id": "abl", "model": "Ours-Abl", "acc": 74.1,
+                         "tags": ["ablation"], "divider_before": True},
+                    ],
+                },
+                {
+                    "type": "table",
+                    "title": "无筛选普通表",
+                    "columns": [{"key": "name", "label": "Name"}, {"key": "val", "label": "Val"}],
+                    "rows": [{"id": "p1", "name": "Item 1", "val": 10}],
+                },
+            ],
+        }
+        code, ft_pub = publish(
+            port, cache, json.dumps(filtered_canvas, ensure_ascii=False), "筛选表格")
+        check("带 filters 的表格画布发布成功且无 warnings",
+              code == 0 and ft_pub.get("ok") is True and not ft_pub.get("warnings"),
+              str(ft_pub)[:400])
+        status, ft_latest = get_json(f"{base}/api/latest")
+        ft_secs = json.loads(ft_latest.get("content") or "{}").get("sections") or []
+        check("带 filters 表格与普通表格共存且元数据完整",
+              status == 200 and len(ft_secs) == 2
+              and ft_secs[0].get("default_filters") == ["baseline", "main"]
+              and len(ft_secs[0].get("filter_presets") or []) == 1
+              and "filters" not in ft_secs[1],
+              str(ft_secs)[:400])
         check("normalizeCanvas 支持 table / chart / prose 简写",
               "Array.isArray(data.columns) && Array.isArray(data.rows)" in sci_page
               and "Array.isArray(data.matrix)" in sci_page
