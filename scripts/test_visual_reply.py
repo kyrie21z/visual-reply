@@ -762,6 +762,14 @@ try {
     out.latex = api.toLatex(data.columns, vis, data.groups, data.opts || {});
     out.markdown = api.toMarkdown(data.columns, vis, {});
     out.csv = api.toCsv(data.columns, vis);
+  } else if (data.op === 'tip_pos') {
+    if (typeof api.computeTipPosition !== 'function') {
+      out.error = 'missing computeTipPosition';
+    } else {
+      out.cases = (data.cases || []).map(function (c) {
+        return api.computeTipPosition(c);
+      });
+    }
   } else {
     out.error = 'unknown op';
   }
@@ -771,6 +779,525 @@ try {
 }
 console.log(JSON.stringify({ ok: true, result: out }));
 """
+
+
+TABLE_UI_DRIVER = r"""
+const vm = require('vm');
+const fs = require('fs');
+
+const code = fs.readFileSync(process.argv[2], 'utf8');
+const data = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+
+function decodeHtml(str) {
+  return String(str)
+    .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(Number(n)); })
+    .replace(/&#x([0-9a-fA-F]+);/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function matchesPart(el, part) {
+  if (!el || el.nodeType !== 1 || !part) return false;
+  var rest = part;
+  var tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+  if (tagMatch) {
+    if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+  while (rest.length) {
+    if (rest[0] === '#') {
+      var idM = rest.slice(1).match(/^[a-zA-Z0-9_-]+/);
+      if (!idM || el.getAttribute('id') !== idM[0]) return false;
+      rest = rest.slice(1 + idM[0].length);
+    } else if (rest[0] === '.') {
+      var clsM = rest.slice(1).match(/^[a-zA-Z0-9_-]+/);
+      if (!clsM || !el.classList.contains(clsM[0])) return false;
+      rest = rest.slice(1 + clsM[0].length);
+    } else if (rest[0] === '[') {
+      var closeIdx = rest.indexOf(']');
+      if (closeIdx < 0) return false;
+      var expr = rest.slice(1, closeIdx);
+      var eqIdx = expr.indexOf('=');
+      if (eqIdx < 0) {
+        if (!el.hasAttribute(expr.trim())) return false;
+      } else {
+        var attrName = expr.slice(0, eqIdx).trim();
+        var attrVal = expr.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+        if (el.getAttribute(attrName) !== attrVal) return false;
+      }
+      rest = rest.slice(closeIdx + 1);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesSelector(el, selector) {
+  var selectors = String(selector || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  for (var s = 0; s < selectors.length; s++) {
+    var parts = selectors[s].split(/\s+/).filter(Boolean);
+    if (!parts.length) continue;
+    if (!matchesPart(el, parts[parts.length - 1])) continue;
+    var cur = el.parentNode;
+    var idx = parts.length - 2;
+    while (idx >= 0 && cur) {
+      if (matchesPart(cur, parts[idx])) idx -= 1;
+      cur = cur.parentNode;
+    }
+    if (idx < 0) return true;
+  }
+  return false;
+}
+
+var VOID_TAGS = { INPUT: true, BR: true, HR: true, IMG: true };
+
+function MockNode(nodeType, tagOrText) {
+  this.nodeType = nodeType;
+  this.parentNode = null;
+  this.children = [];
+  this.attrs = {};
+  this.style = {};
+  this._listeners = {};
+  this._rect = null;
+  this.scrollTop = 0;
+  this.offsetWidth = 0;
+  this.offsetHeight = 0;
+  this.value = '';
+  if (nodeType === 1) {
+    this.tagName = String(tagOrText || 'DIV').toUpperCase();
+  } else {
+    this.nodeValue = String(tagOrText || '');
+  }
+  var self = this;
+  this.classList = {
+    add: function (c) {
+      var list = self.className ? self.className.split(/\s+/).filter(Boolean) : [];
+      if (list.indexOf(c) < 0) list.push(c);
+      self.className = list.join(' ');
+    },
+    remove: function (c) {
+      var list = self.className ? self.className.split(/\s+/).filter(Boolean) : [];
+      self.className = list.filter(function (x) { return x !== c; }).join(' ');
+    },
+    contains: function (c) {
+      var list = self.className ? self.className.split(/\s+/).filter(Boolean) : [];
+      return list.indexOf(c) >= 0;
+    },
+    toggle: function (c, force) {
+      if (force === true) this.add(c);
+      else if (force === false) this.remove(c);
+      else if (this.contains(c)) this.remove(c);
+      else this.add(c);
+    }
+  };
+}
+
+Object.defineProperty(MockNode.prototype, 'className', {
+  get: function () { return this.attrs['class'] || ''; },
+  set: function (v) { this.attrs['class'] = String(v || ''); }
+});
+Object.defineProperty(MockNode.prototype, 'hidden', {
+  get: function () { return Object.prototype.hasOwnProperty.call(this.attrs, 'hidden'); },
+  set: function (v) { if (v) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+});
+Object.defineProperty(MockNode.prototype, 'textContent', {
+  get: function () {
+    if (this.nodeType === 3) return this.nodeValue;
+    return this.children.map(function (c) { return c.textContent; }).join('');
+  },
+  set: function (v) {
+    this.children.forEach(function (c) { c.parentNode = null; });
+    this.children = [];
+    if (v !== null && v !== undefined && String(v) !== '') {
+      var txt = new MockNode(3, String(v));
+      txt.parentNode = this;
+      this.children.push(txt);
+    }
+  }
+});
+Object.defineProperty(MockNode.prototype, 'innerHTML', {
+  get: function () { return ''; },
+  set: function (html) {
+    this.children.forEach(function (c) { c.parentNode = null; });
+    this.children = [];
+    var parsed = parseHtmlFragment(String(html || ''));
+    for (var i = 0; i < parsed.length; i++) {
+      this.appendChild(parsed[i]);
+    }
+  }
+});
+
+MockNode.prototype.appendChild = function (child) {
+  child.parentNode = this;
+  this.children.push(child);
+  return child;
+};
+MockNode.prototype.getAttribute = function (k) {
+  return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+};
+MockNode.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); };
+MockNode.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
+MockNode.prototype.hasAttribute = function (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); };
+MockNode.prototype.contains = function (other) {
+  var cur = other;
+  while (cur) {
+    if (cur === this) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+};
+MockNode.prototype.closest = function (sel) {
+  var cur = this;
+  while (cur) {
+    if (cur.nodeType === 1 && matchesSelector(cur, sel)) return cur;
+    cur = cur.parentNode;
+  }
+  return null;
+};
+MockNode.prototype.querySelectorAll = function (sel) {
+  var out = [];
+  function walk(node) {
+    for (var i = 0; i < node.children.length; i++) {
+      var ch = node.children[i];
+      if (ch.nodeType === 1) {
+        if (matchesSelector(ch, sel)) out.push(ch);
+        walk(ch);
+      }
+    }
+  }
+  walk(this);
+  return out;
+};
+MockNode.prototype.querySelector = function (sel) {
+  var all = this.querySelectorAll(sel);
+  return all.length ? all[0] : null;
+};
+MockNode.prototype.addEventListener = function (type, fn) {
+  if (!this._listeners[type]) this._listeners[type] = [];
+  this._listeners[type].push(fn);
+};
+MockNode.prototype.dispatchEvent = function (ev) {
+  ev = ev || {};
+  ev.type = ev.type || '';
+  ev.target = ev.target || this;
+  ev.defaultPrevented = false;
+  ev._stopped = false;
+  ev.preventDefault = function () { ev.defaultPrevented = true; };
+  ev.stopPropagation = function () { ev._stopped = true; };
+  var nonBubbling = ev.type === 'mouseleave' || ev.type === 'mouseenter' || ev.type === 'scroll';
+  var cur = this;
+  while (cur) {
+    ev.currentTarget = cur;
+    var list = (cur._listeners && cur._listeners[ev.type]) || [];
+    for (var i = 0; i < list.length; i++) list[i].call(cur, ev);
+    if (nonBubbling || ev._stopped) break;
+    cur = cur.parentNode;
+  }
+  return !ev.defaultPrevented;
+};
+MockNode.prototype.getBoundingClientRect = function () {
+  if (this._rect) return this._rect;
+  if (this.classList.contains('tbl-card')) {
+    return { left: 40, top: 100, right: 1040, bottom: 600, width: 1000, height: 500 };
+  }
+  if (this.classList.contains('tbl-cell-note')) {
+    return { left: 200, top: 300, right: 310, bottom: 320, width: 110, height: 20 };
+  }
+  if (this.classList.contains('tbl-tip')) {
+    return { left: 0, top: 0, right: this.offsetWidth || 240, bottom: this.offsetHeight || 48,
+             width: this.offsetWidth || 240, height: this.offsetHeight || 48 };
+  }
+  return { left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 };
+};
+
+function parseAttrs(raw) {
+  var attrs = {};
+  var re = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  var m;
+  while ((m = re.exec(raw)) !== null) {
+    var k = m[1];
+    var v = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+    attrs[k] = decodeHtml(v);
+  }
+  return attrs;
+}
+
+function parseHtmlFragment(html) {
+  var root = new MockNode(1, 'ROOT');
+  var stack = [root];
+  var i = 0;
+  while (i < html.length) {
+    var lt = html.indexOf('<', i);
+    if (lt < 0) {
+      var tail = decodeHtml(html.slice(i));
+      if (tail) stack[stack.length - 1].appendChild(new MockNode(3, tail));
+      break;
+    }
+    if (lt > i) {
+      var txt = decodeHtml(html.slice(i, lt));
+      if (txt) stack[stack.length - 1].appendChild(new MockNode(3, txt));
+    }
+    var gt = -1;
+    var quote = '';
+    for (var j = lt + 1; j < html.length; j++) {
+      var ch = html[j];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        gt = j;
+        break;
+      }
+    }
+    if (gt < 0) break;
+    var inside = html.slice(lt + 1, gt).trim();
+    i = gt + 1;
+    if (!inside) continue;
+    if (inside[0] === '/') {
+      var closeTag = inside.slice(1).trim().toUpperCase();
+      while (stack.length > 1) {
+        var top = stack.pop();
+        if (top.tagName === closeTag) break;
+      }
+      continue;
+    }
+    var selfClose = /\/$/.test(inside);
+    if (selfClose) inside = inside.slice(0, -1).trim();
+    var sp = inside.search(/\s/);
+    var tag = (sp < 0 ? inside : inside.slice(0, sp)).toUpperCase();
+    var attrRaw = sp < 0 ? '' : inside.slice(sp + 1);
+    var el = new MockNode(1, tag);
+    el.attrs = parseAttrs(attrRaw);
+    stack[stack.length - 1].appendChild(el);
+    if (!selfClose && !VOID_TAGS[tag]) stack.push(el);
+  }
+  return root.children;
+}
+
+var docRoot = new MockNode(1, 'BODY');
+var paneEl = new MockNode(1, 'SECTION');
+var canvasPane = new MockNode(1, 'DIV');
+var canvasRoot = new MockNode(1, 'DIV');
+canvasPane.appendChild(canvasRoot);
+paneEl.appendChild(canvasPane);
+docRoot.appendChild(paneEl);
+
+var drawerEl = new MockNode(1, 'ASIDE');
+drawerEl.setAttribute('id', 'drawer');
+['drawer-kicker', 'drawer-title', 'drawer-tags', 'drawer-summary', 'drawer-details',
+ 'drawer-files', 'drawer-files-list'].forEach(function (id) {
+  var n = new MockNode(1, 'DIV');
+  n.setAttribute('id', id);
+  drawerEl.appendChild(n);
+});
+var drawerBody = new MockNode(1, 'DIV');
+drawerBody.className = 'drawer-body';
+drawerEl.appendChild(drawerBody);
+docRoot.appendChild(drawerEl);
+
+var docListeners = {};
+var documentMock = {
+  body: docRoot,
+  querySelector: function (sel) { return docRoot.querySelector(sel); },
+  querySelectorAll: function (sel) { return docRoot.querySelectorAll(sel); },
+  createElement: function (tag) { return new MockNode(1, tag); },
+  addEventListener: function (t, fn) {
+    if (!docListeners[t]) docListeners[t] = [];
+    docListeners[t].push(fn);
+  }
+};
+var windowMock = {
+  innerWidth: 1200,
+  innerHeight: 800,
+  addEventListener: function () {}
+};
+
+var sandbox = {
+  console: console,
+  document: documentMock,
+  window: windowMock,
+  navigator: {},
+  $: function (sel, r) { return (r || documentMock).querySelector(sel); },
+  $$: function (sel, r) { return (r || documentMock).querySelectorAll(sel); },
+  drawer: drawerEl,
+  toText: function (v) { return v === null || v === undefined ? '' : String(v); },
+  renderMarkdown: function (md) { return String(md || ''); },
+  toast: function () {},
+  copyText: function () { return Promise.resolve(false); },
+  Math: Math,
+  Number: Number,
+  String: String,
+  Array: Array,
+  Object: Object,
+  JSON: JSON
+};
+vm.createContext(sandbox);
+try {
+  vm.runInContext(code, sandbox, { timeout: 5000 });
+} catch (err) {
+  console.log(JSON.stringify({ ok: false, error: 'TableUI 执行失败: ' + err.message }));
+  process.exit(0);
+}
+
+var pane = {
+  name: 'primary',
+  el: paneEl,
+  canvasPane: canvasPane,
+  canvasRoot: canvasRoot,
+  viewer: { drawer: {}, drawerSeq: 0, tables: {}, tableSeq: 0 }
+};
+
+paneEl.addEventListener('click', function (ev) {
+  var el = ev.target && ev.target.closest ? ev.target.closest('[data-drawer]') : null;
+  if (!el) return;
+  var payload = pane.viewer.drawer[el.getAttribute('data-drawer')];
+  if (payload && typeof sandbox.openDrawer === 'function') sandbox.openDrawer(payload);
+});
+
+var html = sandbox.renderTable(pane, data.section);
+canvasRoot.innerHTML = html;
+sandbox.bindTables(pane);
+
+var card = canvasRoot.querySelector('.tbl-card');
+var tip = card ? card.querySelector('.tbl-tip') : null;
+var scrollBox = card ? card.querySelector('.tbl-scroll') : null;
+var noteEls = card ? card.querySelectorAll('.tbl-cell-note') : [];
+var rows = card ? card.querySelectorAll('tbody tr') : [];
+var plainTd = rows[0] ? rows[0].querySelectorAll('td')[2] : null;
+
+if (tip) {
+  tip.offsetWidth = 240;
+  tip.offsetHeight = 48;
+}
+
+var out = {
+  hasCard: !!card,
+  hasTip: !!tip,
+  tipRole: tip ? tip.getAttribute('role') : null,
+  tipHiddenInit: tip ? tip.hidden : null,
+  noteCount: noteEls.length,
+  firstNoteAttrs: noteEls[0] ? {
+    dataNote: noteEls[0].getAttribute('data-note'),
+    hasTitle: noteEls[0].hasAttribute('title'),
+    tabindex: noteEls[0].getAttribute('tabindex'),
+    ariaLabel: noteEls[0].getAttribute('aria-label') || ''
+  } : null,
+  xssNoteAttrs: noteEls[1] ? {
+    dataNote: noteEls[1].getAttribute('data-note'),
+    hasTitle: noteEls[1].hasAttribute('title'),
+    injectedImgs: card.querySelectorAll('img').length,
+    injectedScripts: card.querySelectorAll('script').length
+  } : null
+};
+
+if (card && tip && noteEls.length >= 2) {
+  noteEls[0]._rect = { left: 200, top: 300, right: 310, bottom: 320, width: 110, height: 20 };
+  noteEls[1]._rect = { left: 200, top: 20, right: 330, bottom: 40, width: 130, height: 20 };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  out.afterMouseOver = {
+    hidden: tip.hidden,
+    text: tip.textContent,
+    left: tip.style.left || '',
+    top: tip.style.top || ''
+  };
+
+  noteEls[1].dispatchEvent({ type: 'mousemove', clientX: 230, clientY: 30 });
+  out.afterMouseMoveSecond = {
+    hidden: tip.hidden,
+    text: tip.textContent,
+    top: tip.style.top || ''
+  };
+
+  if (plainTd) plainTd.dispatchEvent({ type: 'mousemove', clientX: 400, clientY: 310 });
+  out.afterPlainMouseMove = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  noteEls[0].dispatchEvent({ type: 'mouseout', relatedTarget: plainTd || card });
+  out.afterMouseOut = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  card.dispatchEvent({ type: 'mouseleave' });
+  out.afterMouseLeave = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'focusin' });
+  out.afterFocusIn = { hidden: tip.hidden, text: tip.textContent };
+  noteEls[0].dispatchEvent({ type: 'focusout', relatedTarget: card });
+  out.afterFocusOut = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  if (scrollBox) scrollBox.dispatchEvent({ type: 'scroll' });
+  out.afterInnerScroll = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  canvasPane.dispatchEvent({ type: 'scroll' });
+  out.afterPaneScroll = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  var tblState = pane.viewer.tables[card.getAttribute('data-tbl-id')];
+  sandbox.repaintTableCard(card, tblState);
+  out.afterRepaint = { hidden: tip.hidden };
+
+  var refreshedNote = card.querySelectorAll('.tbl-cell-note')[0];
+  if (refreshedNote) refreshedNote._rect = { left: 200, top: 300, right: 310, bottom: 320, width: 110, height: 20 };
+  if (refreshedNote) refreshedNote.dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  var clickAccepted = refreshedNote ? refreshedNote.dispatchEvent({ type: 'click' }) : false;
+  out.afterDrawerClick = {
+    clickAccepted: clickAccepted,
+    drawerOpen: drawerEl.classList.contains('open'),
+    drawerTitle: documentMock.querySelector('#drawer-title').textContent,
+    tipHidden: tip.hidden
+  };
+}
+
+console.log(JSON.stringify({ ok: true, result: out }));
+"""
+
+
+def run_table_ui(page: str, payload: dict, workdir: Path) -> dict:
+    """抽出 PAGE_HTML 里的表格 DOM 渲染与事件绑定代码，在模拟 DOM 的 node vm 沙箱里实跑。"""
+    node = shutil.which("node")
+    if not node:
+        return {"ok": False, "error": "node 未安装，无法跑表格 UI 断言"}
+    t_start = "/* ==== VR_TABLE_CORE_START ==== */"
+    t_end = "/* ==== VR_TABLE_CORE_END ==== */"
+    if t_start not in page or t_end not in page:
+        return {"ok": False, "error": "PAGE_HTML 缺少表格核心标记"}
+    esc_block = "function escapeHtml" + page.split("function escapeHtml", 1)[1].split("function toText", 1)[0]
+    core_block = page.split(t_start, 1)[1].split(t_end, 1)[0]
+    drawer_block = "function registerDrawer" + page.split("function registerDrawer", 1)[1].split("/* ---------- Visual Canvas ---------- */", 1)[0]
+    ui_start = "/* ==== VR_TABLE_UI_START ==== */"
+    if ui_start in page:
+        ui_block = page.split(ui_start, 1)[1].split("function chartDrawerKeys", 1)[0]
+    else:
+        ui_block = "function tableRowKey" + page.split("function tableRowKey", 1)[1].split("function chartDrawerKeys", 1)[0]
+
+    bundle = "\n".join([esc_block, core_block, drawer_block, ui_block])
+    code_path = workdir / "table_ui.js"
+    data_path = workdir / "table_ui_payload.json"
+    driver_path = workdir / "table_ui_driver.js"
+    code_path.write_text(bundle, encoding="utf-8")
+    data_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    driver_path.write_text(TABLE_UI_DRIVER, encoding="utf-8")
+
+    try:
+        proc = subprocess.run(
+            [node, str(driver_path), str(code_path), str(data_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "error": f"node 执行异常: {exc}"}
+    out = proc.stdout.decode("utf-8", errors="replace").strip()
+    try:
+        return json.loads(out)
+    except ValueError:
+        err = proc.stderr.decode("utf-8", errors="replace")[:300]
+        return {"ok": False, "error": f"node 输出无法解析: {out[:200]} {err}"}
 
 
 def run_table_core(page: str, payload: dict, workdir: Path) -> dict:
@@ -2657,6 +3184,109 @@ def main() -> int:
               and (rec_upgrade.get("result") or {}).get("state") == {"activeFilters": ["baseline", "main"], "pinBaseline": True},
               f"keep={rec_keep} all={rec_all} upg={rec_upgrade}")
 
+        tip_pos_res = run_table_core(page, {
+            "op": "tip_pos",
+            "cases": [
+                {"anchor": {"left": 200, "top": 300, "right": 310, "bottom": 320, "width": 110, "height": 20},
+                 "tip": {"width": 240, "height": 48},
+                 "viewport": {"width": 1200, "height": 800},
+                 "container": {"left": 40, "top": 100, "right": 1160, "bottom": 600}},
+                {"anchor": {"left": 200, "top": 20, "right": 310, "bottom": 40, "width": 110, "height": 20},
+                 "tip": {"width": 240, "height": 48},
+                 "viewport": {"width": 1200, "height": 800},
+                 "container": {"left": 40, "top": 100, "right": 1160, "bottom": 600}},
+                {"anchor": {"left": 1080, "top": 300, "right": 1150, "bottom": 320, "width": 70, "height": 20},
+                 "tip": {"width": 260, "height": 48},
+                 "viewport": {"width": 1200, "height": 800},
+                 "container": {"left": 40, "top": 100, "right": 1160, "bottom": 600}},
+                {"anchor": {"left": 2, "top": 300, "right": 50, "bottom": 320, "width": 48, "height": 20},
+                 "tip": {"width": 280, "height": 50},
+                 "viewport": {"width": 320, "height": 500},
+                 "container": {"left": 20, "top": 60, "right": 290, "bottom": 400}},
+                {"anchor": {"left": 200, "top": 760, "right": 310, "bottom": 780, "width": 110, "height": 20},
+                 "tip": {"width": 240, "height": 48},
+                 "viewport": {"width": 1200, "height": 800}},
+                {"anchor": {"left": 0, "top": 0, "right": 0, "bottom": 0, "width": 0, "height": 0},
+                 "pointer": {"x": 300, "y": 200},
+                 "tip": {"width": 200, "height": 40},
+                 "viewport": {"width": 1200, "height": 800}},
+            ],
+        }, geo_dir)
+        tip_cases = (tip_pos_res.get("result") or {}).get("cases") or []
+        check("computeTipPosition 覆盖上方锚定、顶边翻转、左右夹紧与指针回退",
+              len(tip_cases) == 6
+              and tip_cases[0] == {"left": 200, "top": 244, "placement": "top"}
+              and tip_cases[1] == {"left": 200, "top": 48, "placement": "bottom"}
+              and tip_cases[2] == {"left": 892, "top": 244, "placement": "top"}
+              and tip_cases[3] == {"left": 8, "top": 242, "placement": "top"}
+              and tip_cases[4] == {"left": 200, "top": 704, "placement": "top"}
+              and tip_cases[5] == {"left": 312, "top": 148, "placement": "top"},
+              str(tip_pos_res))
+
+        xss_note = '<img src=x onerror=alert(1)>" onmouseover="alert(2) & \'raw\''
+        recipe_note = "S1_T30 1xViT + 共享 Adapter 蒸馏 (MLP)\n表 2 主方法对比"
+        ui_res = run_table_ui(page, {
+            "section": {
+                "type": "table",
+                "title": "Hover & Drawer 联动验证",
+                "columns": [
+                    {"key": "model", "label": "Model"},
+                    {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
+                ],
+                "rows": [
+                    {"id": "ours_s2b",
+                     "model": {"value": "Ours (Stage-2b)", "note": recipe_note},
+                     "acc": 78.4,
+                     "details": "Full recipe provenance"},
+                    {"id": "xss_row",
+                     "model": {"value": "XSSProbe", "note": xss_note},
+                     "acc": 71.2,
+                     "details": "Safety check"},
+                ],
+            }
+        }, geo_dir)
+        ui_out = ui_res.get("result") or {}
+        first_attrs = ui_out.get("firstNoteAttrs") or {}
+        xss_attrs = ui_out.get("xssNoteAttrs") or {}
+        check("tableCellHtml 输出 data-note / tabindex / aria-label 且去除原生 title 避免双弹窗",
+              ui_res.get("ok") is True and ui_out.get("hasTip") is True
+              and ui_out.get("tipRole") == "tooltip" and ui_out.get("tipHiddenInit") is True
+              and first_attrs.get("dataNote") == recipe_note
+              and first_attrs.get("hasTitle") is False
+              and first_attrs.get("tabindex") == "0"
+              and recipe_note in (first_attrs.get("ariaLabel") or ""),
+              str(ui_res))
+        check("data-note 与 .tbl-tip 对 XSS 载荷完整转义且纯文本渲染",
+              xss_attrs.get("dataNote") == xss_note
+              and xss_attrs.get("hasTitle") is False
+              and xss_attrs.get("injectedImgs") == 0
+              and xss_attrs.get("injectedScripts") == 0
+              and (ui_out.get("afterMouseMoveSecond") or {}).get("text") == xss_note,
+              str(ui_res))
+        check(".tbl-tip 响应 mouseover/mousemove/mouseout/mouseleave/focusin/focusout 与滚动/重绘隐藏",
+              (ui_out.get("afterMouseOver") or {}).get("hidden") is False
+              and (ui_out.get("afterMouseOver") or {}).get("text") == recipe_note
+              and (ui_out.get("afterMouseOver") or {}).get("top") == "244px"
+              and (ui_out.get("afterMouseMoveSecond") or {}).get("hidden") is False
+              and (ui_out.get("afterMouseMoveSecond") or {}).get("top") == "48px"
+              and (ui_out.get("afterPlainMouseMove") or {}).get("hidden") is True
+              and (ui_out.get("afterMouseOut") or {}).get("hidden") is True
+              and (ui_out.get("afterMouseLeave") or {}).get("hidden") is True
+              and (ui_out.get("afterFocusIn") or {}).get("hidden") is False
+              and (ui_out.get("afterFocusIn") or {}).get("text") == recipe_note
+              and (ui_out.get("afterFocusOut") or {}).get("hidden") is True
+              and (ui_out.get("afterInnerScroll") or {}).get("hidden") is True
+              and (ui_out.get("afterPaneScroll") or {}).get("hidden") is True
+              and (ui_out.get("afterRepaint") or {}).get("hidden") is True,
+              str(ui_res))
+        drawer_click = ui_out.get("afterDrawerClick") or {}
+        check("点击含 note 与 details 的行不拦截 data-drawer 抽屉打开且自动收起 .tbl-tip",
+              drawer_click.get("clickAccepted") is True
+              and drawer_click.get("drawerOpen") is True
+              and drawer_click.get("drawerTitle") == "Ours (Stage-2b)"
+              and drawer_click.get("tipHidden") is True,
+              str(ui_res))
+
         print("\n[16d] 图表核心（Node VM）")
         scale_case = run_chart_core(page, {
             "op": "scale", "min": 0, "max": 100, "ticks": 5, "includeZero": True}, geo_dir)
@@ -3074,8 +3704,22 @@ def main() -> int:
                       "rowIdx > 0 && row.divider_before",
                       ".exp-tbl tbody tr.divider:first-child td",
                       ".tbl-pill:active", "activeFilters", "pinBaseline",
-                      "filters: data.filters"):
+                      "filters: data.filters",
+                      ".tbl-tip", "TableCore.computeTipPosition",
+                      "data-note", "white-space: normal", "word-break: break-word",
+                      "focusin", "focusout", "mouseover", "mouseout"):
             check(f"v6 页面包含 {token}", token in sci_page)
+        cell_fn_src = sci_page.split("function tableCellHtml", 1)[1].split("function tableVisibleRows", 1)[0]
+        tbl_tip_css = sci_page.split(".tbl-tip {", 1)[1].split("}", 1)[0] if ".tbl-tip {" in sci_page else ""
+        check("tableCellHtml 不输出原生 title 且 .tbl-tip 样式复用 chart-tip 令牌并禁用 pointer-events",
+              'title="' not in cell_fn_src and 'data-note="' in cell_fn_src
+              and "var(--bg-elev)" in tbl_tip_css
+              and "var(--border-strong)" in tbl_tip_css
+              and "var(--shadow)" in tbl_tip_css
+              and "pointer-events: none" in tbl_tip_css
+              and "white-space: normal" in tbl_tip_css
+              and "word-break: break-word" in tbl_tip_css,
+              f"cell={cell_fn_src[:180]} css={tbl_tip_css[:180]}")
 
         filtered_canvas = {
             "headline": "带分类筛选的实验对比表",

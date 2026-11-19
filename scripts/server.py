@@ -496,7 +496,18 @@ body.mode-html #canvas-pane { display: none !important; }
 .tbl-delta[data-tone="pos"] { color: var(--ok); }
 .tbl-delta[data-tone="neg"] { color: var(--err); }
 .tbl-delta[data-tone="zero"] { color: var(--fg-muted); }
-.tbl-cell-note { border-bottom: 1px dotted var(--fg-muted); cursor: help; }
+.tbl-cell-note { border-bottom: 1px dotted var(--fg-muted); cursor: help; border-radius: 2px; }
+.tbl-cell-note:hover, .tbl-cell-note:focus-visible { border-bottom-color: var(--accent); }
+.tbl-cell-note:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tbl-tip {
+  position: fixed; z-index: 40; max-width: min(320px, calc(100vw - 24px));
+  padding: 7px 10px; border-radius: 7px;
+  font-size: 11.5px; line-height: 1.45; font-weight: 400; text-align: left;
+  white-space: normal; word-break: break-word; overflow-wrap: anywhere;
+  pointer-events: none;
+  color: var(--fg); background: var(--bg-elev); border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+}
 .tbl-meter { height: 4px; margin-top: 4px; border-radius: 999px; background: var(--border); overflow: hidden; min-width: 46px; }
 .tbl-meter > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--ok)); }
 .tbl-sub { margin-top: 2px; font-size: 10px; line-height: 1.25; color: var(--fg-muted); }
@@ -1454,6 +1465,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
 
   function openDrawer(payload) {
     if (!payload) return;
+    hideAllTableTips();
     $('#drawer-kicker').textContent = payload.kicker || '详情';
     $('#drawer-title').textContent = payload.title || '';
     var tags = $('#drawer-tags');
@@ -2195,6 +2207,78 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       return lines.join('\r\n');
     }
 
+    function computeTipPosition(opts) {
+      opts = opts || {};
+      var pad = finite(opts.pad);
+      if (pad === null || pad < 0) pad = 8;
+      var gap = finite(opts.gap);
+      if (gap === null || gap < 0) gap = 8;
+      var viewport = opts.viewport || {};
+      var vwRaw = finite(viewport.width);
+      var vhRaw = finite(viewport.height);
+      var vw = Math.max(1, vwRaw !== null ? vwRaw : 1024);
+      var vh = Math.max(1, vhRaw !== null ? vhRaw : 768);
+      var tip = opts.tip || {};
+      var tw = Math.max(0, finite(tip.width) || 0);
+      var th = Math.max(0, finite(tip.height) || 0);
+      var minX = pad;
+      var maxX = Math.max(pad, vw - tw - pad);
+      var container = opts.container;
+      if (container && finite(container.left) !== null && finite(container.right) !== null) {
+        var cLeft = Math.max(pad, container.left + pad);
+        var cRight = Math.min(vw - pad, container.right - pad);
+        if (cRight - cLeft >= tw) {
+          minX = cLeft;
+          maxX = cRight - tw;
+        }
+      }
+      var minY = pad;
+      var maxY = Math.max(pad, vh - th - pad);
+      var anchor = opts.anchor;
+      var hasAnchor = !!(anchor && finite(anchor.left) !== null && finite(anchor.top) !== null
+        && ((finite(anchor.width) || 0) > 0 || (finite(anchor.height) || 0) > 0));
+      var x;
+      var y;
+      var placement = 'top';
+      if (hasAnchor) {
+        var aTop = anchor.top;
+        var aBot = finite(anchor.bottom) !== null ? anchor.bottom : (aTop + (finite(anchor.height) || 0));
+        x = Math.max(minX, Math.min(maxX, anchor.left));
+        var topPos = aTop - th - gap;
+        var botPos = aBot + gap;
+        if (topPos >= minY) {
+          y = topPos;
+          placement = 'top';
+        } else if (botPos <= maxY) {
+          y = botPos;
+          placement = 'bottom';
+        } else if ((vh - pad - aBot) > (aTop - minY)) {
+          y = Math.max(minY, Math.min(maxY, botPos));
+          placement = 'bottom';
+        } else {
+          y = Math.max(minY, Math.min(maxY, topPos));
+          placement = 'top';
+        }
+      } else {
+        var pointer = opts.pointer || {};
+        var px = finite(pointer.x);
+        var py = finite(pointer.y);
+        if (px === null) px = minX;
+        if (py === null) py = minY;
+        x = Math.max(minX, Math.min(maxX, px + 12));
+        var pTop = py - th - 12;
+        var pBot = py + 16;
+        if (pTop >= minY) {
+          y = pTop;
+          placement = 'top';
+        } else {
+          y = Math.max(minY, Math.min(maxY, pBot));
+          placement = 'bottom';
+        }
+      }
+      return { left: Math.round(x), top: Math.round(y), placement: placement };
+    }
+
     return {
       finite: finite,
       parseCell: parseCell,
@@ -2227,7 +2311,8 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       escapeLatex: escapeLatex,
       toLatex: toLatex,
       toMarkdown: toMarkdown,
-      toCsv: toCsv
+      toCsv: toCsv,
+      computeTipPosition: computeTipPosition
     };
   })();
   (typeof globalThis !== 'undefined' ? globalThis : this).TableCore = TableCore;
@@ -3885,6 +3970,26 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     }).join('') + '</div>';
   }
 
+/* ==== VR_TABLE_UI_START ==== */
+  function hideTableTip(card) {
+    if (!card) return;
+    card._tblTipTarget = null;
+    var tip = $('.tbl-tip', card);
+    if (tip) {
+      tip.hidden = true;
+      tip.removeAttribute('data-placement');
+    }
+  }
+
+  function hidePaneTableTips(pane) {
+    if (!pane || !pane.canvasRoot) return;
+    $$('.tbl-card', pane.canvasRoot).forEach(hideTableTip);
+  }
+
+  function hideAllTableTips() {
+    $$('.tbl-card').forEach(hideTableTip);
+  }
+
   function tableRowKey(pane, row, columns) {
     var notes = [];
     columns.forEach(function (col) {
@@ -3959,8 +4064,13 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     if (cell.note) classes.push('tbl-cell-note');
     var inner = escapeHtml(text);
     if (classes.length || cell.note) {
-      inner = '<span class="' + classes.join(' ') + '"' +
-        (cell.note ? ' title="' + escapeAttr(cell.note) + '"' : '') + '>' + inner + '</span>';
+      var attrs = ' class="' + classes.join(' ') + '"';
+      if (cell.note) {
+        var ariaLabel = text ? (text + '：' + cell.note) : cell.note;
+        attrs += ' data-note="' + escapeAttr(cell.note) + '"' +
+          ' tabindex="0" aria-label="' + escapeAttr(ariaLabel) + '"';
+      }
+      inner = '<span' + attrs + '>' + inner + '</span>';
     }
     if ((col.bar || cell.bar) && cell.num !== null) {
       var maxVal = TableCore.finite(cell.max) || TableCore.finite(col.max) || 100;
@@ -4140,6 +4250,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       '<span class="tbl-export-title">导出</span>' +
       '<button type="button" class="tbl-btn tbl-export-close">关闭</button></div>' +
       '<pre class="tbl-export-preview"></pre></div>' +
+      '<div class="tbl-tip" role="tooltip" hidden></div>' +
       '</div>';
     return html;
   }
@@ -4181,6 +4292,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
   }
 
   function repaintTableCard(card, state) {
+    hideTableTip(card);
     var tbody = $('tbody', card);
     if (tbody) tbody.innerHTML = tableBodyHtml(state);
     syncTableControls(card, state);
@@ -4193,11 +4305,92 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     }
   }
 
+  function bindTableTip(card) {
+    var tip = $('.tbl-tip', card);
+    if (!tip) return;
+    function noteFrom(ev) {
+      return ev.target && ev.target.closest ? ev.target.closest('.tbl-cell-note[data-note]') : null;
+    }
+    function showTip(target, ev) {
+      var note = target ? (target.getAttribute('data-note') || '') : '';
+      if (!note) { hideTableTip(card); return; }
+      tip.textContent = note;
+      tip.style.left = '0px';
+      tip.style.top = '0px';
+      tip.hidden = false;
+      var anchorRect = target.getBoundingClientRect();
+      var cardRect = card.getBoundingClientRect();
+      var tipRect = tip.getBoundingClientRect();
+      var tipW = tip.offsetWidth || tipRect.width || 240;
+      var tipH = tip.offsetHeight || tipRect.height || 40;
+      var pointer = (ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number')
+        ? { x: ev.clientX, y: ev.clientY } : null;
+      var pos = TableCore.computeTipPosition({
+        anchor: anchorRect,
+        pointer: pointer,
+        tip: { width: tipW, height: tipH },
+        viewport: { width: window.innerWidth || 1024, height: window.innerHeight || 768 },
+        container: cardRect
+      });
+      tip.style.left = pos.left + 'px';
+      tip.style.top = pos.top + 'px';
+      tip.setAttribute('data-placement', pos.placement);
+      card._tblTipTarget = target;
+    }
+    card.addEventListener('mouseover', function (ev) {
+      var target = noteFrom(ev);
+      if (!target || !card.contains(target)) { hideTableTip(card); return; }
+      showTip(target, ev);
+    });
+    card.addEventListener('mousemove', function (ev) {
+      var target = noteFrom(ev);
+      if (!target || !card.contains(target)) {
+        if (!tip.hidden) hideTableTip(card);
+        return;
+      }
+      if (tip.hidden || card._tblTipTarget !== target) showTip(target, ev);
+    });
+    card.addEventListener('mouseout', function (ev) {
+      var rel = ev.relatedTarget;
+      var active = card._tblTipTarget;
+      if (rel && active && (rel === active || (active.contains && active.contains(rel)))) return;
+      var next = rel && rel.closest ? rel.closest('.tbl-cell-note[data-note]') : null;
+      if (next && card.contains(next)) return;
+      hideTableTip(card);
+    });
+    card.addEventListener('mouseleave', function () { hideTableTip(card); });
+    card.addEventListener('focusin', function (ev) {
+      var target = noteFrom(ev);
+      if (!target || !card.contains(target)) {
+        if (!tip.hidden) hideTableTip(card);
+        return;
+      }
+      showTip(target, null);
+    });
+    card.addEventListener('focusout', function (ev) {
+      var rel = ev.relatedTarget;
+      var active = card._tblTipTarget;
+      if (rel && active && (rel === active || (active.contains && active.contains(rel)))) return;
+      hideTableTip(card);
+    });
+    var scrollBox = $('.tbl-scroll', card);
+    if (scrollBox) {
+      scrollBox.addEventListener('scroll', function () { hideTableTip(card); }, { passive: true });
+    }
+  }
+
   function bindTables(pane) {
+    if (pane.canvasPane && !pane._tblTipScrollBound) {
+      pane._tblTipScrollBound = true;
+      pane.canvasPane.addEventListener('scroll', function () {
+        hidePaneTableTips(pane);
+      }, { passive: true });
+    }
     $$('.tbl-card', pane.canvasRoot).forEach(function (card) {
       var id = card.getAttribute('data-tbl-id');
       var state = pane.viewer.tables[id];
       if (!state) return;
+      bindTableTip(card);
       $$('th[data-tcol]', card).forEach(function (th) {
         th.addEventListener('click', function () {
           var key = th.getAttribute('data-tcol');
@@ -6263,7 +6456,10 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
         toggleRail();
         return;
       }
-      if (ev.key === 'Escape') closeDrawer();
+      if (ev.key === 'Escape') {
+        closeDrawer();
+        hideAllTableTips();
+      }
     });
     [panes.primary, panes.secondary].forEach(function (pane) {
       pane.el.addEventListener('click', function (ev) {
@@ -6282,6 +6478,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       });
     });
     window.addEventListener('resize', function () {
+      hideAllTableTips();
       clearTimeout(bind._t);
       bind._t = setTimeout(function () {
         fitMindmap(panes.primary);
