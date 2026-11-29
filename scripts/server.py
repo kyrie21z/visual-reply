@@ -620,30 +620,95 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
   body.drawer-open #stage { margin-right: 0; }
 }
 /* ---------- v4 Workbench：会话栏 / 分屏 / 阅读守卫 ---------- */
-#shell { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; }
+#shell { position: relative; flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; overflow: hidden; }
 #session-rail {
-  flex: 0 0 296px; display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  flex: 0 0 var(--rail-w, 296px); display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  overflow: hidden; opacity: 1;
   background: var(--bg-elev); border-right: 1px solid var(--border);
-  transition: flex-basis .18s ease;
+  transition: flex-basis .2s cubic-bezier(.22, .61, .36, 1), opacity .16s ease, border-color .16s ease;
 }
-#session-rail[data-open="false"] { flex-basis: 0; min-width: 0; overflow: hidden; border-right: 0; pointer-events: none; }
+#session-rail[data-open="false"] { flex-basis: 0; min-width: 0; overflow: hidden; opacity: 0; border-right: 0; pointer-events: none; }
+html[data-rail-init="closed"] #session-rail { flex-basis: 0; min-width: 0; overflow: hidden; opacity: 0; border-right: 0; pointer-events: none; }
+html.vr-booting #session-rail,
+html.vr-booting #rail-reopen,
+html.vr-booting #rail-backdrop { transition: none !important; }
+.rail-inner {
+  width: var(--rail-w, 296px); min-width: var(--rail-w, 296px);
+  height: 100%; display: flex; flex-direction: column; min-height: 0;
+}
 .rail-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 9px 10px 9px 12px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 10px 10px 6px 12px;
 }
-.rail-title { font-size: 11px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--fg-muted); }
+.rail-title { font-size: 11px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--fg-muted); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail-subbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 0 10px 8px 10px; border-bottom: 1px solid var(--border);
+}
 .rail-tabs { display: flex; gap: 2px; padding: 2px; background: var(--bg-soft); border: 1px solid var(--border-strong); border-radius: 9px; }
 .rail-tabs button { border: 0; background: transparent; color: var(--fg-muted); padding: 3px 7px; font-size: 11px; border-radius: 7px; }
 .rail-tabs button[data-active="true"] { background: var(--bg-elev); color: var(--fg); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+.rail-fold-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+  height: 24px; padding: 0 7px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--bg-soft);
+  color: var(--fg-muted); font-size: 11px; font-weight: 550; line-height: 1;
+  white-space: nowrap;
+  transition: color .15s, background .15s, border-color .15s, transform .12s;
+}
+.rail-fold-btn:hover {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  background: var(--accent-soft);
+}
+.rail-fold-btn:active { transform: scale(.96); }
+.rail-fold-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rail-fold-btn[data-action="collapse"] .rail-fold-ico-expand { display: none; }
+.rail-fold-btn[data-action="expand"] .rail-fold-ico-collapse { display: none; }
 .rail-head-end { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rail-close {
   flex: 0 0 auto; width: 26px; height: 26px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 7px; color: var(--fg-muted); background: var(--bg-soft);
+  border: 1px solid transparent; border-radius: 6px; color: var(--fg-muted); background: transparent; opacity: .78;
+  transition: opacity .15s, color .15s, background .15s, border-color .15s, transform .12s;
 }
-.rail-close:hover { color: var(--fg); border-color: var(--accent); background: var(--accent-soft); }
+.rail-close:hover { opacity: 1; color: var(--fg); background: var(--bg-soft); border-color: var(--border); }
+#rail-toggle {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0;
+}
 #rail-toggle[data-active="true"] { border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); color: var(--fg); }
-#rail-toggle[data-active="false"] { color: var(--fg-muted); }
+#rail-toggle[data-active="true"] .rail-ico-expand { display: none; }
+#rail-toggle[data-active="false"] {
+  background: var(--bg-soft); border-color: var(--border-strong); color: var(--fg);
+}
+#rail-toggle[data-active="false"] .rail-ico-collapse { display: none; }
+#rail-toggle[data-active="false"]:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  color: var(--accent);
+}
+#rail-toggle:active, .rail-close:active { transform: scale(.96); }
+.rail-toggle-dot {
+  position: absolute; top: 5px; right: 5px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--err); box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
+#rail-reopen {
+  position: absolute; left: 0; top: 50%; transform: translateY(-50%); z-index: 20;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 44px; padding: 0;
+  border: 1px solid var(--border-strong); border-left: 0; border-radius: 0 9px 9px 0;
+  background: var(--bg-elev); color: var(--fg-muted);
+  box-shadow: 2px 2px 10px rgba(15, 23, 42, .08);
+  transition: width .15s ease, color .15s ease, background .15s ease, border-color .15s ease, transform .12s ease;
+}
+html[data-theme="dark"] #rail-reopen { box-shadow: 2px 2px 12px rgba(0, 0, 0, .42); }
+#rail-reopen:hover, #rail-reopen:focus-visible {
+  width: 24px; color: var(--accent); background: var(--bg-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+}
+#rail-reopen:active { transform: translateY(-50%) scale(.96); }
 .rail-list { flex: 1 1 auto; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .rail-empty { padding: 26px 12px; text-align: center; font-size: 12px; color: var(--fg-muted); line-height: 1.6; }
 .rail-card {
@@ -834,23 +899,66 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
 .pane-mindmap-svg { display: block; width: 100%; height: 100%; }
 #pane-secondary .markdown-body { padding: 24px 30px 120px; }
 @media (max-width: 900px) {
-  #session-rail { flex-basis: 244px; }
+  :root { --rail-w: min(280px, 84vw); }
+  #session-rail {
+    position: absolute; top: 0; left: 0; bottom: 0; z-index: 38;
+    width: var(--rail-w); flex: none;
+    box-shadow: 8px 0 28px rgba(15, 23, 42, .18);
+    transform: translateX(0);
+    transition: transform .22s cubic-bezier(.22, .61, .36, 1), opacity .16s ease;
+  }
+  html[data-theme="dark"] #session-rail { box-shadow: 8px 0 32px rgba(0, 0, 0, .55); }
+  #session-rail[data-open="false"],
+  html[data-rail-init="closed"] #session-rail {
+    flex-basis: auto; transform: translateX(-100%); opacity: 0;
+    box-shadow: none; pointer-events: none;
+  }
+  #rail-backdrop {
+    position: absolute; inset: 0; z-index: 35;
+    background: rgba(15, 23, 42, .22);
+  }
+  html[data-theme="dark"] #rail-backdrop { background: rgba(0, 0, 0, .48); }
+  #rail-reopen { display: none !important; }
   .pane-bar .doc { display: none; }
   #stage[data-split="h"] { flex-direction: column; }
   #stage[data-split="h"] #pane-secondary { border-left: 0; border-top: 1px solid var(--border-strong); }
   .pane-canvas-root { padding: 20px 16px 110px; }
 }
+@media (prefers-reduced-motion: reduce) {
+  #session-rail, #rail-reopen, #rail-toggle, .rail-close { transition: none; }
+  .rail-fold-btn { transition: none; }
+  #rail-toggle:active, .rail-close:active, .rail-fold-btn:active { transform: none; }
+  #rail-reopen:active { transform: translateY(-50%); }
+}
 </style>
+<script>
+(function () {
+  var root = document.documentElement;
+  root.classList.add('vr-booting');
+  var saved = null;
+  try { saved = localStorage.getItem('vr.rail'); } catch (e) {}
+  var compact = !!(window.matchMedia && window.matchMedia('(max-width: 900px)').matches);
+  if (saved === '0' || compact) root.dataset.railInit = 'closed';
+})();
+</script>
 </head>
 <body class="mode-md view-reading">
 <header id="topbar">
+  <button type="button" id="rail-toggle" aria-controls="session-rail" aria-expanded="true" aria-keyshortcuts="Control+B" data-active="true" aria-label="收起会话栏" title="收起会话栏 (Ctrl+B / Ctrl+\ / [)">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2"></rect>
+      <path d="M6 2.5v11"></path>
+      <path class="rail-ico-collapse" d="M11 6.25L9.25 8 11 9.75"></path>
+      <path class="rail-ico-expand" d="M9.25 6.25L11 8l-1.75 1.75"></path>
+    </svg>
+    <span id="rail-toggle-dot" class="rail-toggle-dot" hidden aria-hidden="true"></span>
+  </button>
   <div class="brand"><span class="dot"></span>Visual Reply</div>
   <div class="doc">
     <div id="doc-title" class="doc-title">等待内容</div>
     <div id="doc-sub" class="doc-sub"></div>
   </div>
   <div class="spacer"></div>
-  <button type="button" id="rail-toggle" aria-controls="session-rail" aria-expanded="true" aria-keyshortcuts="Control+B" data-active="true" title="显示 / 隐藏会话栏 (Ctrl+B)">会话</button>
   <button type="button" id="mode-btn" title="锁定当前会话，或跟随全局最新">跟随全局</button>
   <div class="seg" id="view-switch" role="group" aria-label="视图切换">
     <button type="button" data-view="reading">阅读</button>
@@ -870,28 +978,45 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
 </div>
 <div id="shell">
   <aside id="session-rail" data-open="true" aria-label="会话列表">
-    <div class="rail-head">
-      <span class="rail-title" id="rail-title">会话</span>
-      <div class="rail-head-end">
-        <div class="rail-tabs" id="rail-tabs" role="group" aria-label="会话筛选">
-          <button type="button" data-filter="all" data-active="true">全部</button>
-          <button type="button" data-filter="unread">未读</button>
-          <button type="button" data-filter="pinned">置顶</button>
-        </div>
-        <button type="button" id="rail-close" class="rail-close" aria-label="关闭会话栏" aria-controls="session-rail" aria-keyshortcuts="Control+B" title="关闭会话栏 (Ctrl+B)">
+    <div class="rail-inner">
+      <div class="rail-head">
+        <span class="rail-title" id="rail-title">会话</span>
+        <button type="button" id="rail-close" class="rail-close" aria-label="关闭会话栏" aria-controls="session-rail" aria-keyshortcuts="Control+B" title="收起会话栏 (Ctrl+B / Ctrl+\ / [)">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="2.5" width="12" height="11" rx="2"></rect>
             <path d="M6 2.5v11M10.5 6.25L8.5 8l2 1.75"></path>
           </svg>
         </button>
       </div>
-    </div>
-    <div class="rail-list" id="rail-list" role="tree" aria-label="项目 · 会话 · 回复"></div>
-    <div class="rail-list" id="feed-list" hidden></div>
-    <div class="rail-foot">
-      <button type="button" id="feed-btn">全局时间线</button>
+      <div class="rail-subbar" id="rail-subbar">
+        <div class="rail-tabs" id="rail-tabs" role="group" aria-label="会话筛选">
+          <button type="button" data-filter="all" data-active="true">全部</button>
+          <button type="button" data-filter="unread">未读</button>
+          <button type="button" data-filter="pinned">置顶</button>
+        </div>
+        <button type="button" id="rail-fold-all" class="rail-fold-btn" data-action="collapse" aria-label="全部折叠" title="一键折叠全部项目分组与会话">
+          <svg class="rail-fold-ico-collapse" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4.5 3.5L8 7l3.5-3.5M4.5 12.5L8 9l3.5 3.5"></path>
+          </svg>
+          <svg class="rail-fold-ico-expand" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4.5 6.5L8 3l3.5 3.5M4.5 9.5L8 13l3.5-3.5"></path>
+          </svg>
+          <span id="rail-fold-label">全部折叠</span>
+        </button>
+      </div>
+      <div class="rail-list" id="rail-list" role="tree" aria-label="项目 · 会话 · 回复"></div>
+      <div class="rail-list" id="feed-list" hidden></div>
+      <div class="rail-foot">
+        <button type="button" id="feed-btn">全局时间线</button>
+      </div>
     </div>
   </aside>
+  <div id="rail-backdrop" hidden aria-hidden="true"></div>
+  <button type="button" id="rail-reopen" class="rail-reopen" hidden aria-controls="session-rail" aria-label="展开会话栏" title="展开会话栏 (Ctrl+B / Ctrl+\ / [)">
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4.25 2.5L7.75 6l-3.5 3.5"></path>
+    </svg>
+  </button>
   <main id="stage">
     <section id="pane-primary" class="pane-set mode-md view-reading" data-pane="primary">
       <div class="pane-frame">
@@ -980,6 +1105,16 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
+  function safeStorageGet(key) {
+    try { return localStorage.getItem(key); } catch (err) { return null; }
+  }
+
+  function safeStorageSet(key, value) {
+    try { localStorage.setItem(key, String(value)); return true; } catch (err) { return false; }
+  }
+
+  var desktopRailPref = null;
+
   var VIEWS = {
     md: [{ id: 'reading', label: '阅读' }, { id: 'mindmap', label: '脑图' }, { id: 'split', label: '分屏' }],
     canvas: [{ id: 'canvas', label: '视觉画布' }, { id: 'raw', label: '原始数据' }],
@@ -987,7 +1122,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
   };
 
   var app = {
-    theme: localStorage.getItem('vr.theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+    theme: safeStorageGet('vr.theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
     mode: 'global',
     layout: 'h',
     railView: 'sessions',
@@ -3779,18 +3914,141 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       return false;
     }
 
-    /* Ctrl+B / Cmd+B（不含 Shift / Alt，二者不可同时按下）。 */
+    /* Ctrl+B / Cmd+B、Ctrl+\ / Cmd+\ 或单键 [（不含 Shift / Alt，输入框与组字期不拦截）。 */
     function isRailShortcut(ev) {
       if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
         return false;
       }
-      if (ev.altKey || ev.shiftKey) return false;
-      if (Boolean(ev.ctrlKey) === Boolean(ev.metaKey)) return false;
-      var key = String(ev.key || '').toLowerCase();
-      var code = String(ev.code || '');
-      if (key !== 'b' && code !== 'KeyB') return false;
       if (isEditableEventTarget(ev.target)) return false;
-      return true;
+      if (ev.altKey || ev.shiftKey) return false;
+      var ctrl = Boolean(ev.ctrlKey);
+      var meta = Boolean(ev.metaKey);
+      var key = String(ev.key || '');
+      var lowerKey = key.toLowerCase();
+      var code = String(ev.code || '');
+      if (ctrl !== meta) {
+        return lowerKey === 'b' || code === 'KeyB' || key === '\\' || code === 'Backslash';
+      }
+      if (!ctrl && !meta) {
+        return key === '[';
+      }
+      return false;
+    }
+
+    function resolveRailLayout(opts) {
+      var isCompact = Boolean(opts && opts.isCompact);
+      var desktopOpen = (opts ? opts.savedPref : null) !== '0';
+      var open = isCompact ? Boolean(opts && opts.compactOpen) : desktopOpen;
+      return {
+        open: open,
+        overlay: isCompact,
+        desktopOpen: desktopOpen,
+        showEdgeReopen: !open && !isCompact,
+        showBackdrop: open && isCompact
+      };
+    }
+
+    function transitionRailLayout(opts, action) {
+      var cur = opts || {};
+      var isCompact = Boolean(cur.isCompact);
+      var curOpen = Boolean(cur.open);
+      var savedPref = cur.savedPref !== undefined ? cur.savedPref : null;
+      var nextCompact = isCompact;
+      var nextOpen = curOpen;
+      var persistPref = null;
+      if (action === 'toggle') {
+        nextOpen = !curOpen;
+        persistPref = isCompact ? null : (nextOpen ? '1' : '0');
+      } else if (action === 'open') {
+        nextOpen = true;
+        persistPref = isCompact ? null : '1';
+      } else if (action === 'close') {
+        nextOpen = false;
+        persistPref = isCompact ? null : '0';
+      } else if (action === 'viewport-compact') {
+        nextCompact = true;
+        nextOpen = false;
+        persistPref = null;
+      } else if (action === 'viewport-desktop') {
+        nextCompact = false;
+        nextOpen = savedPref !== '0';
+        persistPref = null;
+      }
+      return {
+        open: nextOpen,
+        overlay: nextCompact,
+        persistPref: persistPref,
+        showEdgeReopen: !nextOpen && !nextCompact,
+        showBackdrop: nextOpen && nextCompact
+      };
+    }
+
+    function collectTreeGroups(tree) {
+      var groups = [];
+      if (tree && tree.pinned) groups.push(tree.pinned);
+      if (tree && Array.isArray(tree.projects)) {
+        for (var i = 0; i < tree.projects.length; i++) {
+          if (tree.projects[i]) groups.push(tree.projects[i]);
+        }
+      }
+      return groups;
+    }
+
+    function inspectTreeFoldState(tree, collapsedGroups, expandedSessions, activeSessionId) {
+      var groups = collectTreeGroups(tree);
+      var collapsed = collapsedGroups || {};
+      var expanded = expandedSessions || {};
+      var openGroups = 0;
+      var openSessions = 0;
+      for (var i = 0; i < groups.length; i++) {
+        var g = groups[i];
+        if (!collapsed[g.key]) {
+          openGroups++;
+          var sessions = Array.isArray(g.sessions) ? g.sessions : [];
+          for (var j = 0; j < sessions.length; j++) {
+            var sid = sessions[j] && sessions[j].id;
+            if (!sid) continue;
+            var hasExplicit = Object.prototype.hasOwnProperty.call(expanded, sid);
+            if (hasExplicit ? Boolean(expanded[sid]) : activeSessionId === sid) openSessions++;
+          }
+        }
+      }
+      var groupCount = groups.length;
+      var allCollapsed = groupCount > 0 && openGroups === 0;
+      var nextAction = groupCount === 0 ? 'none' : (openGroups > 0 ? 'collapse' : 'expand');
+      return {
+        groupCount: groupCount,
+        openGroups: openGroups,
+        openSessions: openSessions,
+        allCollapsed: allCollapsed,
+        nextAction: nextAction
+      };
+    }
+
+    function applyTreeFoldAll(tree, collapsedGroups, expandedSessions, action) {
+      var nextCollapsed = Object.assign({}, collapsedGroups || {});
+      var nextExpanded = Object.assign({}, expandedSessions || {});
+      var groups = collectTreeGroups(tree);
+      for (var i = 0; i < groups.length; i++) {
+        var g = groups[i];
+        if (action === 'collapse') {
+          nextCollapsed[g.key] = true;
+          var sessions = Array.isArray(g.sessions) ? g.sessions : [];
+          for (var j = 0; j < sessions.length; j++) {
+            if (sessions[j] && sessions[j].id) nextExpanded[sessions[j].id] = false;
+          }
+        } else if (action === 'expand') {
+          delete nextCollapsed[g.key];
+          var expSessions = Array.isArray(g.sessions) ? g.sessions : [];
+          for (var k = 0; k < expSessions.length; k++) {
+            if (expSessions[k] && expSessions[k].id) nextExpanded[expSessions[k].id] = false;
+          }
+        }
+      }
+      return {
+        collapsedGroups: nextCollapsed,
+        expandedSessions: nextExpanded
+      };
     }
 
     return {
@@ -3801,7 +4059,11 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       sortRepliesDesc: sortRepliesDesc,
       computeBoardHealth: computeBoardHealth,
       formatAgeShort: formatAgeShort,
-      isRailShortcut: isRailShortcut
+      isRailShortcut: isRailShortcut,
+      resolveRailLayout: resolveRailLayout,
+      transitionRailLayout: transitionRailLayout,
+      inspectTreeFoldState: inspectTreeFoldState,
+      applyTreeFoldAll: applyTreeFoldAll
     };
   })();
   (typeof globalThis !== 'undefined' ? globalThis : this).RailTreeCore = RailTreeCore;
@@ -5091,6 +5353,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     var unread = totalUnread();
     var prefix = unread > 0 ? '(' + unread + ') ' : '';
     document.title = base ? prefix + base + ' · Visual Reply' : prefix + 'Visual Reply';
+    syncRailToggleBadge();
   }
 
   function railEmpty(text) {
@@ -5254,6 +5517,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       function openReply(ev) {
         if (ev) ev.stopPropagation();
         closeDrawer();
+        closeRailIfCompact();
         if (panes.primary.sessionId === session.id) {
           loadReply(panes.primary, session.id, row.reply_id);
         } else {
@@ -5367,16 +5631,19 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     }));
     actions.appendChild(railButton('◫', '在分屏中打开', function (ev) {
       ev.stopPropagation();
+      closeRailIfCompact();
       openSplit(session.id);
     }));
     card.appendChild(actions);
 
     function openSession(ev) {
       if (ev) ev.stopPropagation();
+      closeRailIfCompact();
       focusSession(session.id);
     }
     card.addEventListener('click', openSession);
     card.addEventListener('keydown', function (ev) {
+      if (ev.target !== card) return;
       if (ev.key === 'Enter' || ev.key === ' ') {
         ev.preventDefault();
         openSession(ev);
@@ -5450,16 +5717,19 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     }));
     actions.appendChild(railButton('◫', '在分屏中打开', function (ev) {
       ev.stopPropagation();
+      closeRailIfCompact();
       openSplit('board:' + board.id);
     }));
     card.appendChild(actions);
 
     function openBoard(ev) {
       if (ev) ev.stopPropagation();
+      closeRailIfCompact();
       focusBoard(board.id);
     }
     card.addEventListener('click', openBoard);
     card.addEventListener('keydown', function (ev) {
+      if (ev.target !== card) return;
       if (ev.key === 'Enter' || ev.key === ' ') {
         ev.preventDefault();
         openBoard(ev);
@@ -5489,6 +5759,47 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     return wrap;
   }
 
+  function syncRailFoldButton(tree, isFeed) {
+    var btn = $('#rail-fold-all');
+    if (!btn) return;
+    if (isFeed || !tree) {
+      btn.hidden = true;
+      return;
+    }
+    var state = RailTreeCore.inspectTreeFoldState(
+      tree, app.collapsedGroups, app.expandedSessions, panes.primary.sessionId);
+    if (state.nextAction === 'none') {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    btn.dataset.action = state.nextAction;
+    var labelText = state.nextAction === 'expand' ? '全部展开' : '全部折叠';
+    var tipText = state.nextAction === 'expand' ? '一键展开全部项目分组' : '一键折叠全部项目分组与会话';
+    btn.setAttribute('aria-label', labelText);
+    btn.title = tipText;
+    var labelEl = $('#rail-fold-label');
+    if (labelEl) labelEl.textContent = labelText;
+  }
+
+  function toggleRailFoldAll() {
+    if (app.railView === 'feed') return;
+    var tree = RailTreeCore.buildRailTree(app.sessions, {
+      filter: app.filter,
+      unreadCountOf: unreadCount,
+      boards: app.boards
+    });
+    var state = RailTreeCore.inspectTreeFoldState(
+      tree, app.collapsedGroups, app.expandedSessions, panes.primary.sessionId);
+    if (state.nextAction === 'none') return;
+    var next = RailTreeCore.applyTreeFoldAll(
+      tree, app.collapsedGroups, app.expandedSessions, state.nextAction);
+    app.collapsedGroups = next.collapsedGroups;
+    app.expandedSessions = next.expandedSessions;
+    saveRailState();
+    renderRail();
+  }
+
   function renderRail() {
     updateDocumentTitle();
     var list = $('#rail-list');
@@ -5499,7 +5810,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     $('#rail-title').textContent = isFeed ? '全局时间线'
       : ('会话' + (app.sessions.length ? ' · ' + app.sessions.length : ''));
 
-    if (isFeed) { renderFeed(); return; }
+    if (isFeed) { syncRailFoldButton(null, true); renderFeed(); return; }
 
     list.innerHTML = '';
     var tree = RailTreeCore.buildRailTree(app.sessions, {
@@ -5507,6 +5818,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       unreadCountOf: unreadCount,
       boards: app.boards
     });
+    syncRailFoldButton(tree, false);
 
     if (!tree.totalCount) {
       list.appendChild(railEmpty(app.sessions.length ? '没有符合筛选条件的会话' : '还没有会话。让 Agent 发布一条回复即可。'));
@@ -5545,6 +5857,7 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
         row.appendChild(seq);
         row.appendChild(main);
         row.addEventListener('click', function () {
+          closeRailIfCompact();
           if (item.legacy) loadLegacyHistory(item.filename);
           else focusSession(item.session_id, { reply: item.reply_id });
         });
@@ -5562,45 +5875,135 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     renderRail();
   }
 
+  function isCompactViewport() {
+    return !!(typeof window !== 'undefined' && window.matchMedia &&
+      window.matchMedia('(max-width: 900px)').matches);
+  }
+
+  function readSavedRailPref() {
+    if (desktopRailPref === '0' || desktopRailPref === '1') return desktopRailPref;
+    var raw = typeof safeStorageGet === 'function' ? safeStorageGet('vr.rail') : null;
+    if (raw === '0' || raw === '1') {
+      desktopRailPref = raw;
+      return raw;
+    }
+    return desktopRailPref;
+  }
+
+  function syncRailToggleBadge() {
+    var dot = $('#rail-toggle-dot');
+    if (!dot) return;
+    var rail = $('#session-rail');
+    var closed = !!(rail && rail.dataset.open === 'false');
+    var unread = typeof totalUnread === 'function' ? totalUnread() : 0;
+    dot.hidden = !(closed && unread > 0);
+  }
+
+  function closeRailIfCompact() {
+    if (!isCompactViewport()) return;
+    var rail = $('#session-rail');
+    if (rail && rail.dataset.open !== 'false') setRailOpen(false, false);
+  }
+
   function refitPanes() {
-    setTimeout(function () {
+    clearTimeout(refitPanes._t);
+    refitPanes._t = setTimeout(function () {
       fitGraphs(panes.primary);
       fitGraphs(panes.secondary);
       fitMindmap(panes.primary);
       fitMindmap(panes.secondary);
-    }, 210);
+    }, 220);
   }
 
-  /* 统一出口：DOM 状态、aria-expanded 与焦点回收都在这里维护。 */
+  /* 统一出口：DOM 状态、aria-expanded、悬浮重开/遮罩与焦点回收都在这里维护。 */
   function setRailOpen(open, persist) {
     var next = Boolean(open);
+    var compact = isCompactViewport();
     var rail = $('#session-rail');
+    var shell = $('#shell');
+    var stage = $('#stage');
     var toggleBtn = $('#rail-toggle');
+    var reopenBtn = $('#rail-reopen');
+    var backdrop = $('#rail-backdrop');
+    var prevOpen = !rail || rail.dataset.open !== 'false';
+    var layout = RailTreeCore.resolveRailLayout({
+      savedPref: next ? '1' : '0',
+      isCompact: compact,
+      compactOpen: next
+    });
     if (!next && rail && document.activeElement && rail.contains(document.activeElement)) {
+      if (toggleBtn && typeof toggleBtn.focus === 'function') toggleBtn.focus();
+    }
+    if (next && reopenBtn && document.activeElement === reopenBtn) {
       if (toggleBtn && typeof toggleBtn.focus === 'function') toggleBtn.focus();
     }
     if (rail) {
       rail.dataset.open = String(next);
+      rail.dataset.overlay = String(layout.overlay);
       rail.inert = !next;
     }
+    if (shell) {
+      shell.dataset.railOpen = String(next);
+      shell.dataset.railOverlay = String(layout.overlay);
+    }
+    if (stage) {
+      stage.inert = layout.showBackdrop;
+      if (layout.showBackdrop) stage.setAttribute('aria-hidden', 'true');
+      else stage.removeAttribute('aria-hidden');
+    }
     if (toggleBtn) {
+      var label = next ? '收起会话栏' : '展开会话栏';
       toggleBtn.setAttribute('aria-expanded', String(next));
       toggleBtn.dataset.active = String(next);
+      toggleBtn.setAttribute('aria-label', label);
+      toggleBtn.title = label + ' (Ctrl+B / Ctrl+\\ / [)';
     }
-    if (persist !== false) {
-      try { localStorage.setItem('vr.rail', next ? '1' : '0'); } catch (err) { /* ignore */ }
+    if (reopenBtn) {
+      reopenBtn.hidden = !layout.showEdgeReopen;
+      reopenBtn.inert = !layout.showEdgeReopen;
+    }
+    if (backdrop) {
+      backdrop.hidden = !layout.showBackdrop;
+    }
+    if (layout.showBackdrop && !prevOpen && rail && !(document.activeElement && rail.contains(document.activeElement))) {
+      var focusTarget = $('#rail-close') || rail;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        try { focusTarget.focus({ preventScroll: true }); } catch (err) { focusTarget.focus(); }
+      }
+    }
+    syncRailToggleBadge();
+    if (persist !== false && !compact) {
+      desktopRailPref = next ? '1' : '0';
+      if (typeof safeStorageSet === 'function') safeStorageSet('vr.rail', desktopRailPref);
+      else {
+        try { localStorage.setItem('vr.rail', desktopRailPref); } catch (err) { /* ignore */ }
+      }
+    }
+    if (persist !== false || (!compact && prevOpen !== next)) {
       refitPanes();
     }
   }
 
   function closeRail() {
-    setRailOpen(false, true);
+    var rail = $('#session-rail');
+    var open = !rail || rail.dataset.open !== 'false';
+    var tr = RailTreeCore.transitionRailLayout({
+      open: open,
+      isCompact: isCompactViewport(),
+      savedPref: readSavedRailPref()
+    }, 'close');
+    setRailOpen(tr.open, tr.persistPref !== null);
   }
 
   function toggleRail() {
     var rail = $('#session-rail');
     var open = !rail || rail.dataset.open !== 'false';
-    setRailOpen(!open, true);
+    var tr = RailTreeCore.transitionRailLayout({
+      open: open,
+      isCompact: isCompactViewport(),
+      savedPref: readSavedRailPref()
+    }, 'toggle');
+    setRailOpen(tr.open, tr.persistPref !== null);
   }
 
   /* ---------- 数据加载 ---------- */
@@ -5841,9 +6244,11 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     for (var i = 0; i < app.sessions.length; i++) {
       if (app.sessions[i].id === sessionId) { target = app.sessions[i]; break; }
     }
-    app.expandedSessions[sessionId] = true;
-    if (target) delete app.collapsedGroups[railGroupKey(target)];
-    saveRailState();
+    if (!opts.silent) {
+      app.expandedSessions[sessionId] = true;
+      if (target) delete app.collapsedGroups[railGroupKey(target)];
+      saveRailState();
+    }
     renderRail();
     if (!opts.silent) writeUrl({ session: sessionId, reply: opts.reply || null, mode: 'lock', board: null });
     return loadSessionReplies(sessionId, true).then(function (rows) {
@@ -6417,6 +6822,23 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     $('#drawer-close').addEventListener('click', closeDrawer);
     $('#rail-toggle').addEventListener('click', toggleRail);
     $('#rail-close').addEventListener('click', closeRail);
+    if ($('#rail-reopen')) {
+      $('#rail-reopen').addEventListener('click', function () { setRailOpen(true, true); });
+    }
+    if ($('#rail-backdrop')) {
+      $('#rail-backdrop').addEventListener('click', function () { setRailOpen(false, false); });
+    }
+    var railEl = $('#session-rail');
+    if (railEl) {
+      railEl.addEventListener('transitionend', function (ev) {
+        if (ev.target !== railEl) return;
+        if (ev.propertyName !== 'flex-basis' && ev.propertyName !== 'transform') return;
+        fitGraphs(panes.primary);
+        fitGraphs(panes.secondary);
+        fitMindmap(panes.primary);
+        fitMindmap(panes.secondary);
+      });
+    }
     $('#mode-btn').addEventListener('click', function () {
       app.mode = app.mode === 'lock' ? 'global' : 'lock';
       writeUrl({ mode: app.mode });
@@ -6428,10 +6850,16 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
       if (!btn) return;
       app.filter = btn.dataset.filter;
       $$('#rail-tabs button').forEach(function (b) { b.dataset.active = String(b === btn); });
-      renderRail();
+      if (app.railView === 'feed') setRailView('sessions');
+      else renderRail();
     });
+    if ($('#rail-fold-all')) {
+      $('#rail-fold-all').addEventListener('click', toggleRailFoldAll);
+    }
     $('#feed-btn').addEventListener('click', function () {
-      setRailView(app.railView === 'feed' ? 'sessions' : 'feed');
+      var nextView = app.railView === 'feed' ? 'sessions' : 'feed';
+      if (nextView === 'feed') setRailOpen(true, true);
+      setRailView(nextView);
     });
     $('#new-reply-jump').addEventListener('click', switchToLatestReply);
     $('#new-reply-dismiss').addEventListener('click', function () {
@@ -6453,15 +6881,45 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     });
     document.addEventListener('keydown', function (ev) {
       if (RailTreeCore.isRailShortcut(ev)) {
+        if (drawerOpen()) return;
         ev.preventDefault();
         toggleRail();
         return;
       }
       if (ev.key === 'Escape') {
-        closeDrawer();
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (drawerOpen()) {
+          closeDrawer();
+          return;
+        }
         hideAllTableTips();
+        var rail = $('#session-rail');
+        if (isCompactViewport() && rail && rail.dataset.open !== 'false') {
+          setRailOpen(false, false);
+          var railToggle = $('#rail-toggle');
+          if (railToggle && typeof railToggle.focus === 'function') railToggle.focus();
+        }
       }
     });
+    if (window.matchMedia) {
+      var railMq = window.matchMedia('(max-width: 900px)');
+      var onRailViewport = function (ev) {
+        var rail = $('#session-rail');
+        var open = !rail || rail.dataset.open !== 'false';
+        var matches = Boolean(ev && 'matches' in ev ? ev.matches : railMq.matches);
+        var tr = RailTreeCore.transitionRailLayout({
+          open: open,
+          isCompact: !matches,
+          savedPref: readSavedRailPref()
+        }, matches ? 'viewport-compact' : 'viewport-desktop');
+        setRailOpen(tr.open, false);
+      };
+      if (typeof railMq.addEventListener === 'function') {
+        railMq.addEventListener('change', onRailViewport);
+      } else if (typeof railMq.addListener === 'function') {
+        railMq.addListener(onRailViewport);
+      }
+    }
     [panes.primary, panes.secondary].forEach(function (pane) {
       pane.el.addEventListener('click', function (ev) {
         var el = ev.target && ev.target.closest ? ev.target.closest('[data-drawer]') : null;
@@ -6491,12 +6949,24 @@ body.drawer-open #stage { margin-right: min(486px, 94vw); transition: margin-rig
     window.addEventListener('popstate', function () { applyUrl(); });
   }
 
-  bind();
-  setTheme(app.theme, false);
-  updateModeButton();
-  var savedRail = null;
-  try { savedRail = localStorage.getItem('vr.rail'); } catch (err) { /* ignore */ }
-  setRailOpen(savedRail !== '0', false);
+  var clearBoot = function () {
+    document.documentElement.classList.remove('vr-booting');
+    delete document.documentElement.dataset.railInit;
+  };
+  try {
+    bind();
+    setTheme(app.theme, false);
+    updateModeButton();
+    var initRail = RailTreeCore.resolveRailLayout({
+      savedPref: readSavedRailPref(),
+      isCompact: isCompactViewport(),
+      compactOpen: false
+    });
+    setRailOpen(initRail.open, false);
+  } finally {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(clearBoot);
+    else setTimeout(clearBoot, 0);
+  }
   setMode(panes.primary, 'md');
   setMode(panes.secondary, 'md');
   applySubview(panes.primary);
