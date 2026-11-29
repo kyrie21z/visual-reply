@@ -641,6 +641,39 @@ try {
     out.values = (data.ages || []).map(function (a) { return api.formatAgeShort(a); });
   } else if (data.op === 'shortcut') {
     out.values = (data.events || []).map(function (ev) { return api.isRailShortcut(ev); });
+  } else if (data.op === 'layout') {
+    out.values = (data.cases || []).map(function (c) { return api.resolveRailLayout(c); });
+  } else if (data.op === 'transition') {
+    out.values = (data.cases || []).map(function (c) {
+      return api.transitionRailLayout(c.opts, c.action);
+    });
+  } else if (data.op === 'fold') {
+    var ftree = api.buildRailTree(data.sessions || [], {
+      filter: data.filter || 'all',
+      unreadCountOf: function () { return 0; },
+      boards: data.boards || []
+    });
+    var s1 = api.inspectTreeFoldState(ftree, data.collapsedGroups, data.expandedSessions, data.activeSessionId);
+    var afterCollapse = api.applyTreeFoldAll(ftree, data.collapsedGroups, data.expandedSessions, 'collapse');
+    var s2 = api.inspectTreeFoldState(ftree, afterCollapse.collapsedGroups, afterCollapse.expandedSessions, data.activeSessionId);
+    var afterExpand = api.applyTreeFoldAll(ftree, afterCollapse.collapsedGroups, afterCollapse.expandedSessions, 'expand');
+    var s3 = api.inspectTreeFoldState(ftree, afterExpand.collapsedGroups, afterExpand.expandedSessions, data.activeSessionId);
+    var staleCollapsed = { __pinned__: true, beta: true, alpha: true };
+    var staleExpanded = { 'alpha-old': true, 'beta-one': true, 'other-hidden': true };
+    var directExpand = api.applyTreeFoldAll(ftree, staleCollapsed, staleExpanded, 'expand');
+    var sDirectExpand = api.inspectTreeFoldState(ftree, directExpand.collapsedGroups, directExpand.expandedSessions, data.activeSessionId);
+    var emptyTree = api.buildRailTree([], { filter: 'all' });
+    var sEmpty = api.inspectTreeFoldState(emptyTree, {}, {}, '');
+    out.fold = {
+      initial: s1,
+      afterCollapse: afterCollapse,
+      collapsedState: s2,
+      afterExpand: afterExpand,
+      expandedState: s3,
+      directExpand: directExpand,
+      directExpandState: sDirectExpand,
+      emptyState: sEmpty
+    };
   } else {
     out.error = 'unknown op';
   }
@@ -2662,7 +2695,8 @@ def main() -> int:
                       'id="feed-btn"', 'id="reading-pane"', 'id="content"',
                       'id="canvas-root"', 'id="artifact-frame"', 'id="artifact-source"',
                       'id="mindmap-pane"', 'id="history-select"', 'id="drawer"',
-                      'id="rail-close"'):
+                      'id="rail-close"', 'id="rail-reopen"', 'id="rail-backdrop"',
+                      'id="rail-toggle-dot"', 'class="rail-inner"'):
             check(f"页面保留/新增 {token}", token in page)
 
         for fn in ("renderIntoPane", "openSplit", "closeSplit", "handleEvent",
@@ -2672,7 +2706,9 @@ def main() -> int:
                    "totalUnread", "updateDocumentTitle", "refitPanes",
                    "railBoardCard", "loadBoard", "focusBoard", "handleBoardEvent",
                    "refreshBoardClocks", "snapshotPaneView", "restorePaneView",
-                   "setRailOpen", "closeRail", "toggleRail"):
+                   "setRailOpen", "closeRail", "toggleRail",
+                   "isCompactViewport", "readSavedRailPref",
+                   "syncRailToggleBadge", "closeRailIfCompact"):
             check(f"前端实现 {fn}", f"function {fn}" in page)
 
         for token in ("new EventSource('/api/events')", "URLSearchParams",
@@ -2696,7 +2732,12 @@ def main() -> int:
                       "实时面板", "app.sse.addEventListener('board'",
                       "refreshBoardClocks, 5000", "params.get('board')", "'board:' +",
                       'aria-keyshortcuts="Control+B"', "关闭会话栏",
-                      "rail.inert = !next", "RailTreeCore.isRailShortcut(ev)"):
+                      "rail.inert = !next", "RailTreeCore.isRailShortcut(ev)",
+                      "data-rail-init", "vr-booting", "rail-ico-collapse", "rail-ico-expand",
+                      "resolveRailLayout", "transitionRailLayout",
+                      "transform: translateX(-100%)",
+                      "#rail-reopen { display: none !important; }",
+                      "#session-rail, #rail-reopen, #rail-toggle, .rail-close { transition: none; }"):
             check(f"页面包含 {token}", token in page)
 
         check("会话树容器带 role=tree",
@@ -2825,6 +2866,153 @@ def main() -> int:
         check("isRailShortcut 拒绝多余修饰键、输入框与重复/组字事件",
               (reject_result.get("result") or {}).get("values")
               == [False] * len(shortcut_reject), str(reject_result))
+
+        shortcut_ext_accept = [
+            {"key": "\\", "code": "Backslash", "ctrlKey": True},
+            {"key": "\\", "code": "Backslash", "metaKey": True},
+            {"key": "、", "code": "Backslash", "ctrlKey": True},
+            {"key": "[", "code": "BracketLeft"},
+            {"key": "[", "code": "BracketLeft",
+             "target": {"tagName": "BUTTON", "type": "button"}},
+        ]
+        shortcut_ext_reject = [
+            {"key": "[", "code": "BracketLeft",
+             "target": {"tagName": "INPUT", "type": "text"}},
+            {"key": "[", "code": "BracketLeft",
+             "target": {"tagName": "TEXTAREA"}},
+            {"key": "[", "code": "BracketLeft",
+             "target": {"tagName": "SELECT"}},
+            {"key": "[", "code": "BracketLeft",
+             "target": {"isContentEditable": True}},
+            {"key": "{", "code": "BracketLeft", "shiftKey": True},
+            {"key": "[", "code": "BracketLeft", "ctrlKey": True},
+            {"key": "[", "code": "BracketLeft", "metaKey": True},
+            {"key": "[", "code": "BracketLeft", "altKey": True},
+            {"key": "[", "code": "BracketLeft", "repeat": True},
+            {"key": "[", "code": "BracketLeft", "isComposing": True},
+            {"key": "[", "code": "BracketLeft", "defaultPrevented": True},
+            {"key": "\\", "code": "Backslash", "ctrlKey": True, "shiftKey": True},
+            {"key": "\\", "code": "Backslash", "ctrlKey": True, "altKey": True},
+            {"key": "\\", "code": "Backslash", "ctrlKey": True, "metaKey": True},
+            {"key": "\\", "code": "Backslash", "ctrlKey": True,
+             "target": {"tagName": "INPUT", "type": "text"}},
+        ]
+        ext_accept_res = run_rail_core(
+            page, {"op": "shortcut", "events": shortcut_ext_accept}, geo_dir)
+        check("isRailShortcut 支持 Ctrl/Cmd+\\ 与单键 [",
+              (ext_accept_res.get("result") or {}).get("values")
+              == [True] * len(shortcut_ext_accept), str(ext_accept_res))
+        ext_reject_res = run_rail_core(
+            page, {"op": "shortcut", "events": shortcut_ext_reject}, geo_dir)
+        check("isRailShortcut 拒绝编辑态、冲突修饰键与重复的 \\ / [ 事件",
+              (ext_reject_res.get("result") or {}).get("values")
+              == [False] * len(shortcut_ext_reject), str(ext_reject_res))
+
+        layout_res = run_rail_core(page, {"op": "layout", "cases": [
+            {"savedPref": None, "isCompact": False, "compactOpen": False},
+            {"savedPref": "0", "isCompact": False, "compactOpen": False},
+            {"savedPref": "1", "isCompact": False, "compactOpen": False},
+            {"savedPref": "1", "isCompact": True, "compactOpen": False},
+            {"savedPref": "0", "isCompact": True, "compactOpen": True},
+        ]}, geo_dir)
+        layout_vals = (layout_res.get("result") or {}).get("values") or []
+        check("resolveRailLayout 正确解析桌面持久态与窄屏浮层态",
+              layout_vals == [
+                  {"open": True, "overlay": False, "desktopOpen": True,
+                   "showEdgeReopen": False, "showBackdrop": False},
+                  {"open": False, "overlay": False, "desktopOpen": False,
+                   "showEdgeReopen": True, "showBackdrop": False},
+                  {"open": True, "overlay": False, "desktopOpen": True,
+                   "showEdgeReopen": False, "showBackdrop": False},
+                  {"open": False, "overlay": True, "desktopOpen": True,
+                   "showEdgeReopen": False, "showBackdrop": False},
+                  {"open": True, "overlay": True, "desktopOpen": False,
+                   "showEdgeReopen": False, "showBackdrop": True},
+              ], str(layout_res))
+
+        trans_res = run_rail_core(page, {"op": "transition", "cases": [
+            {"opts": {"open": True, "isCompact": False, "savedPref": "1"}, "action": "toggle"},
+            {"opts": {"open": False, "isCompact": False, "savedPref": "0"}, "action": "toggle"},
+            {"opts": {"open": False, "isCompact": False, "savedPref": "0"}, "action": "open"},
+            {"opts": {"open": True, "isCompact": False, "savedPref": "1"}, "action": "close"},
+            {"opts": {"open": False, "isCompact": True, "savedPref": "0"}, "action": "toggle"},
+            {"opts": {"open": True, "isCompact": True, "savedPref": "1"}, "action": "close"},
+            {"opts": {"open": True, "isCompact": False, "savedPref": "1"}, "action": "viewport-compact"},
+            {"opts": {"open": True, "isCompact": True, "savedPref": "0"}, "action": "viewport-desktop"},
+            {"opts": {"open": False, "isCompact": True, "savedPref": "1"}, "action": "viewport-desktop"},
+        ]}, geo_dir)
+        trans_vals = (trans_res.get("result") or {}).get("values") or []
+        check("transitionRailLayout 正确处理切换、窄屏不污染偏好与视口切换",
+              trans_vals == [
+                  {"open": False, "overlay": False, "persistPref": "0",
+                   "showEdgeReopen": True, "showBackdrop": False},
+                  {"open": True, "overlay": False, "persistPref": "1",
+                   "showEdgeReopen": False, "showBackdrop": False},
+                  {"open": True, "overlay": False, "persistPref": "1",
+                   "showEdgeReopen": False, "showBackdrop": False},
+                  {"open": False, "overlay": False, "persistPref": "0",
+                   "showEdgeReopen": True, "showBackdrop": False},
+                  {"open": True, "overlay": True, "persistPref": None,
+                   "showEdgeReopen": False, "showBackdrop": True},
+                  {"open": False, "overlay": True, "persistPref": None,
+                   "showEdgeReopen": False, "showBackdrop": False},
+                  {"open": False, "overlay": True, "persistPref": None,
+                   "showEdgeReopen": False, "showBackdrop": False},
+                  {"open": False, "overlay": False, "persistPref": None,
+                   "showEdgeReopen": True, "showBackdrop": False},
+                  {"open": True, "overlay": False, "persistPref": None,
+                   "showEdgeReopen": False, "showBackdrop": False},
+              ], str(trans_res))
+
+        check("页面包含一键全部折叠/展开树节点控件与函数",
+              'id="rail-subbar"' in page and 'id="rail-fold-all"' in page
+              and "function syncRailFoldButton" in page and "function toggleRailFoldAll" in page
+              and "inspectTreeFoldState" in page and "applyTreeFoldAll" in page)
+
+        fold_res = run_rail_core(page, {
+            "op": "fold",
+            "sessions": RAIL_SESSIONS,
+            "collapsedGroups": {},
+            "expandedSessions": {"alpha-old": True, "other-hidden": True},
+            "activeSessionId": "alpha-new",
+        }, geo_dir)
+        fold_data = (fold_res.get("result") or {}).get("fold") or {}
+        check("inspectTreeFoldState / applyTreeFoldAll 正确折叠全部项目与会话并按需展开分组",
+              fold_data.get("initial") == {
+                  "groupCount": 3, "openGroups": 3, "openSessions": 2,
+                  "allCollapsed": False, "nextAction": "collapse"
+              }
+              and (fold_data.get("afterCollapse") or {}).get("collapsedGroups") == {
+                  "__pinned__": True, "beta": True, "alpha": True
+              }
+              and (fold_data.get("afterCollapse") or {}).get("expandedSessions", {}).get("alpha-new") is False
+              and (fold_data.get("afterCollapse") or {}).get("expandedSessions", {}).get("alpha-old") is False
+              and (fold_data.get("afterCollapse") or {}).get("expandedSessions", {}).get("other-hidden") is True
+              and fold_data.get("collapsedState") == {
+                  "groupCount": 3, "openGroups": 0, "openSessions": 0,
+                  "allCollapsed": True, "nextAction": "expand"
+              }
+              and (fold_data.get("afterExpand") or {}).get("collapsedGroups") == {}
+              and (fold_data.get("afterExpand") or {}).get("expandedSessions", {}).get("alpha-new") is False
+              and fold_data.get("expandedState") == {
+                  "groupCount": 3, "openGroups": 3, "openSessions": 0,
+                  "allCollapsed": False, "nextAction": "collapse"
+              }
+              and (fold_data.get("directExpand") or {}).get("collapsedGroups") == {}
+              and (fold_data.get("directExpand") or {}).get("expandedSessions", {}).get("alpha-old") is False
+              and (fold_data.get("directExpand") or {}).get("expandedSessions", {}).get("beta-one") is False
+              and (fold_data.get("directExpand") or {}).get("expandedSessions", {}).get("other-hidden") is True
+              and fold_data.get("directExpandState") == {
+                  "groupCount": 3, "openGroups": 3, "openSessions": 0,
+                  "allCollapsed": False, "nextAction": "collapse"
+              }
+              and fold_data.get("emptyState") == {
+                  "groupCount": 0, "openGroups": 0, "openSessions": 0,
+                  "allCollapsed": False, "nextAction": "none"
+              }, str(fold_res))
+        check("折叠按钮使用实色焦点环且 URL 静默恢复不覆盖已保存折叠状态",
+              ".rail-fold-btn:focus-visible { outline: 2px solid var(--accent);" in page
+              and "if (!opts.silent) {\n      app.expandedSessions[sessionId] = true;" in page)
 
         unread_result = run_rail_core(page, {
             "op": "build", "sessions": RAIL_SESSIONS,
@@ -4094,6 +4282,245 @@ def main() -> int:
         if config_path.exists():
             config_path.unlink()
         check("公开地址测试配置已清理", not config_path.exists(), str(config_path))
+
+
+        print("\n[17e] 侧边栏一键折叠 DOM/存储运行时探针与层叠回归")
+        status, page_bytes, _ = http(f"http://127.0.0.1:{port}/")
+        page_html = page_bytes.decode("utf-8")
+        check("侧栏探针获取首页成功", status == 200 and 'id="rail-reopen"' in page_html)
+        if shutil.which("node"):
+            geo_dir = Path(tempfile.mkdtemp(prefix="vr-rail-probe-"))
+            probe_page = geo_dir / "page.html"
+            probe_page.write_text(page_html, encoding="utf-8")
+            rail_probe = r"""
+const fs = require('fs');
+const vm = require('vm');
+const page = fs.readFileSync(process.argv[2], 'utf8');
+const sStart = page.lastIndexOf('<script>');
+const sEnd = page.lastIndexOf('</script>');
+const src = page.slice(sStart + 8, sEnd);
+const coreStart = '/* ==== VR_RAIL_CORE_START ==== */';
+const coreEnd = '/* ==== VR_RAIL_CORE_END ==== */';
+const coreSrc = src.split(coreStart)[1].split(coreEnd)[0];
+function extractFn(name) {
+  const idx = src.indexOf('function ' + name + '(');
+  if (idx < 0) throw new Error('missing ' + name);
+  let depth = 0, started = false, end = idx;
+  for (let i = idx; i < src.length; i++) {
+    if (src[i] === '{') { depth++; started = true; }
+    else if (src[i] === '}') { depth--; if (started && depth === 0) { end = i + 1; break; } }
+  }
+  return src.slice(idx, end);
+}
+function makeEl(id, extra) {
+  const attrs = {};
+  return Object.assign({
+    id,
+    dataset: {},
+    hidden: false,
+    inert: false,
+    title: '',
+    focused: false,
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k]; },
+    removeAttribute(k) { delete attrs[k]; },
+    contains(el) { return (el === childInsideRail || el === els['#rail-close']) && id === 'session-rail'; },
+    focus() { this.focused = true; doc.activeElement = this; }
+  }, extra || {});
+}
+const childInsideRail = { id: 'rail-card-1' };
+const els = {
+  '#session-rail': makeEl('session-rail', { dataset: { open: 'true' } }),
+  '#shell': makeEl('shell'),
+  '#stage': makeEl('stage'),
+  '#rail-toggle': makeEl('rail-toggle', { dataset: { active: 'true' } }),
+  '#rail-close': makeEl('rail-close'),
+  '#rail-toggle-dot': makeEl('rail-toggle-dot', { hidden: true }),
+  '#rail-reopen': makeEl('rail-reopen', { hidden: true, inert: true }),
+  '#rail-backdrop': makeEl('rail-backdrop', { hidden: true }),
+};
+const doc = { activeElement: childInsideRail };
+const storage = {};
+let failStorageSet = false;
+let failStorageGet = false;
+let compactMode = false;
+let unreadNum = 2;
+let refitCalls = 0;
+const sandbox = {
+  $: (sel) => els[sel] || null,
+  document: doc,
+  window: { matchMedia: () => ({ matches: compactMode }) },
+  localStorage: {
+    getItem(k) {
+      if (failStorageGet) throw new Error('SecurityError');
+      return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null;
+    },
+    setItem(k, v) {
+      if (failStorageSet) throw new Error('QuotaExceededError');
+      storage[k] = String(v);
+    }
+  },
+  panes: { primary: {}, secondary: {} },
+  totalUnread: () => unreadNum,
+  fitGraphs: () => { refitCalls++; },
+  fitMindmap: () => {},
+  setTimeout: (fn) => { fn(); return 1; },
+  clearTimeout: () => {},
+  module: { exports: {} }
+};
+sandbox.globalThis = sandbox;
+const code = [
+  'var desktopRailPref = null;',
+  extractFn('safeStorageGet'),
+  extractFn('safeStorageSet'),
+  coreSrc,
+  extractFn('isCompactViewport'),
+  extractFn('readSavedRailPref'),
+  extractFn('syncRailToggleBadge'),
+  extractFn('closeRailIfCompact'),
+  extractFn('refitPanes'),
+  extractFn('setRailOpen'),
+  extractFn('closeRail'),
+  extractFn('toggleRail'),
+  'module.exports = { setRailOpen, closeRail, toggleRail, closeRailIfCompact, syncRailToggleBadge, readSavedRailPref, RailTreeCore };'
+].join('\n');
+vm.runInNewContext(code, sandbox);
+const api = sandbox.module.exports;
+
+// 1. Desktop close via toggleRail: persists '0', recovers focus, shows edge reopen + unread dot
+api.toggleRail();
+const desktopClosed = {
+  saved: storage['vr.rail'],
+  open: els['#session-rail'].dataset.open,
+  overlay: els['#session-rail'].dataset.overlay,
+  inert: els['#session-rail'].inert,
+  stageInert: els['#stage'].inert,
+  expanded: els['#rail-toggle'].getAttribute('aria-expanded'),
+  active: els['#rail-toggle'].dataset.active,
+  label: els['#rail-toggle'].getAttribute('aria-label'),
+  titleHasBackslash: els['#rail-toggle'].title.includes('Ctrl+\\'),
+  focusRecovered: doc.activeElement === els['#rail-toggle'],
+  reopenVisible: !els['#rail-reopen'].hidden && !els['#rail-reopen'].inert,
+  backdropHidden: els['#rail-backdrop'].hidden,
+  dotVisible: !els['#rail-toggle-dot'].hidden,
+  refitRan: refitCalls > 0
+};
+
+// 2. Desktop reopen via toggleRail: persists '1', hides edge reopen + unread dot
+api.toggleRail();
+const desktopOpen = {
+  saved: storage['vr.rail'],
+  open: els['#session-rail'].dataset.open,
+  inert: els['#session-rail'].inert,
+  stageInert: els['#stage'].inert,
+  expanded: els['#rail-toggle'].getAttribute('aria-expanded'),
+  label: els['#rail-toggle'].getAttribute('aria-label'),
+  reopenHidden: els['#rail-reopen'].hidden && els['#rail-reopen'].inert,
+  dotHidden: els['#rail-toggle-dot'].hidden
+};
+
+// 3. Compact viewport: toggling overlay isolates #stage, moves focus into rail, and preserves vr.rail='1'
+compactMode = true;
+api.setRailOpen(false, false);
+doc.activeElement = els['#rail-toggle'];
+api.toggleRail();
+const compactOpen = {
+  savedPreserved: storage['vr.rail'] === '1',
+  open: els['#session-rail'].dataset.open,
+  overlay: els['#session-rail'].dataset.overlay,
+  stageInert: els['#stage'].inert,
+  stageAriaHidden: els['#stage'].getAttribute('aria-hidden'),
+  focusInsideRail: doc.activeElement === els['#rail-close'],
+  backdropVisible: !els['#rail-backdrop'].hidden,
+  reopenHidden: els['#rail-reopen'].hidden && els['#rail-reopen'].inert
+};
+api.closeRailIfCompact();
+const compactAfterSelect = {
+  savedPreserved: storage['vr.rail'] === '1',
+  open: els['#session-rail'].dataset.open,
+  stageInert: els['#stage'].inert,
+  stageAriaHidden: els['#stage'].getAttribute('aria-hidden'),
+  focusRecovered: doc.activeElement === els['#rail-toggle'],
+  backdropHidden: els['#rail-backdrop'].hidden
+};
+
+// 4. Compact toggle with desktop vr.rail='0' preserved
+compactMode = false;
+api.setRailOpen(false, true);
+compactMode = true;
+api.setRailOpen(false, false);
+api.toggleRail();
+const compactPreservesZero = storage['vr.rail'] === '0' && !els['#rail-backdrop'].hidden && els['#stage'].inert;
+
+// 5. Storage write failure with STALE '1' still stored degrades to in-memory '0' across compact->desktop round-trip
+compactMode = false;
+api.setRailOpen(true, true);
+failStorageSet = true;
+api.toggleRail(); // desktop close fails localStorage.setItem; storage['vr.rail'] remains stale '1'
+const staleStorageStillOne = storage['vr.rail'] === '1';
+compactMode = true;
+api.setRailOpen(false, false);
+compactMode = false;
+const roundTripTr = api.RailTreeCore.transitionRailLayout({
+  open: false, isCompact: true, savedPref: api.readSavedRailPref()
+}, 'viewport-desktop');
+failStorageGet = true;
+const securityFallbackPref = api.readSavedRailPref();
+const storageFallbackOk = staleStorageStillOne && roundTripTr.open === false && securityFallbackPref === '0';
+
+console.log(JSON.stringify({ desktopClosed, desktopOpen, compactOpen, compactAfterSelect, compactPreservesZero, storageFallbackOk }));
+"""
+            rail_probe_js = geo_dir / "probe_rail.js"
+            rail_probe_js.write_text(rail_probe, encoding="utf-8")
+            r_res = subprocess.run(["node", str(rail_probe_js), str(probe_page)], capture_output=True, text=True)
+            r_ok = r_res.returncode == 0
+            r_data = json.loads(r_res.stdout) if r_ok and r_res.stdout.strip() else {}
+            check("侧栏 DOM/存储运行时探针执行成功", r_ok, r_res.stderr[:300])
+            dc = r_data.get("desktopClosed") or {}
+            check("桌面收起侧栏：持久化 0、inert 隔离、回收焦点、显示边缘重开与未读点",
+                  dc.get("saved") == "0" and dc.get("open") == "false"
+                  and dc.get("overlay") == "false" and dc.get("inert") is True
+                  and dc.get("stageInert") is False
+                  and dc.get("expanded") == "false" and dc.get("active") == "false"
+                  and dc.get("label") == "展开会话栏" and dc.get("titleHasBackslash") is True
+                  and dc.get("focusRecovered") is True and dc.get("reopenVisible") is True
+                  and dc.get("backdropHidden") is True and dc.get("dotVisible") is True
+                  and dc.get("refitRan") is True, str(dc))
+            do = r_data.get("desktopOpen") or {}
+            check("桌面展开侧栏：持久化 1、恢复 aria-label、隐藏边缘重开与未读点",
+                  do.get("saved") == "1" and do.get("open") == "true"
+                  and do.get("inert") is False and do.get("stageInert") is False
+                  and do.get("expanded") == "true"
+                  and do.get("label") == "收起会话栏" and do.get("reopenHidden") is True
+                  and do.get("dotHidden") is True, str(do))
+            co = r_data.get("compactOpen") or {}
+            cas = r_data.get("compactAfterSelect") or {}
+            check("窄屏浮层侧栏：隔离主画布、焦点移入、选后收起恢复焦点且不污染桌面偏好",
+                  co.get("savedPreserved") is True and co.get("open") == "true"
+                  and co.get("overlay") == "true" and co.get("stageInert") is True
+                  and co.get("stageAriaHidden") == "true" and co.get("focusInsideRail") is True
+                  and co.get("backdropVisible") is True
+                  and co.get("reopenHidden") is True
+                  and cas.get("savedPreserved") is True and cas.get("open") == "false"
+                  and cas.get("stageInert") is False and cas.get("stageAriaHidden") is None
+                  and cas.get("focusRecovered") is True
+                  and cas.get("backdropHidden") is True
+                  and r_data.get("compactPreservesZero") is True,
+                  str({"compactOpen": co, "compactAfterSelect": cas,
+                       "compactPreservesZero": r_data.get("compactPreservesZero")}))
+            check("存储读写受限时降级为会话内桌面偏好且跨断点不丢失",
+                  r_data.get("storageFallbackOk") is True, str(r_data))
+            rm_pos = page_html.rfind("#session-rail, #rail-reopen, #rail-toggle, .rail-close { transition: none; }")
+            mq_pos = page_html.rfind("@media (max-width: 900px)")
+            check("减少动态效果规则位于桌面与窄屏侧栏样式之后避免被层叠覆盖",
+                  rm_pos > mq_pos > 0, f"rm={rm_pos}, mq={mq_pos}")
+            check("浮层快捷键隔离与 Escape 分层消费及 IME 保护存在",
+                  "if (drawerOpen()) return;" in page_html
+                  and "if (ev.isComposing || ev.keyCode === 229) return;" in page_html
+                  and "var railToggle = $('#rail-toggle');" in page_html
+                  and "try {\n    bind();" in page_html)
+
+            shutil.rmtree(geo_dir, ignore_errors=True)
 
     finally:
         print("\n[18] 清理")
