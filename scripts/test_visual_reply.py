@@ -789,6 +789,20 @@ try {
     out.presetActive = api.isPresetActive(data.activeFilters, data.presetValues);
   } else if (data.op === 'reconcile_filters') {
     out.state = api.reconcileFilterState(data.saved, data.current);
+  } else if (data.op === 'column_filters') {
+    var cf = api.normalizeColumnFilters(data.column_filters, data.columns);
+    out.columnFilters = cf;
+    out.presets = api.normalizeColumnFilterPresets(data.column_filter_presets, cf);
+    out.defaults = api.validateColumnFilterKeys(data.default_column_filters, cf);
+    out.visibleDefault = api.selectVisibleColumns(data.columns, cf, out.defaults).map(function (c) { return c.key; });
+    out.visibleAll = api.selectVisibleColumns(data.columns, cf, []).map(function (c) { return c.key; });
+    out.reconciled = api.reconcileColumnFilterState(data.saved, {
+      columnFilters: cf,
+      activeColumnFilters: out.defaults
+    });
+    var visCols = api.selectVisibleColumns(data.columns, cf, out.defaults);
+    out.groupsDefault = api.normalizeGroups(visCols, data.groups);
+    out.latexDefault = api.toLatex(visCols, data.rows || [], data.groups, {});
   } else if (data.op === 'export_visible') {
     var vis = api.selectRows(data);
     out.rows = vis.map(function (r) { return r.id; });
@@ -3357,6 +3371,47 @@ def main() -> int:
               and (rec_upgrade.get("result") or {}).get("state") == {"activeFilters": ["baseline", "main"], "pinBaseline": True},
               f"keep={rec_keep} all={rec_all} upg={rec_upgrade}")
 
+        col_f_res = run_table_core(page, {
+            "op": "column_filters",
+            "columns": [
+                {"key": "model", "label": "Model"},
+                {"key": "oov", "label": "OOV"},
+                {"key": "iv", "label": "IV"},
+                {"key": "simple", "label": "Simple"},
+                {"key": "complex", "label": "Complex"},
+                {"key": "ar_ge4", "label": "AR>=4"},
+            ],
+            "groups": [
+                {"label": "ID", "cols": ["model"]},
+                {"label": "C1", "cols": ["oov", "iv"]},
+                {"label": "C2a", "cols": ["simple", "complex"]},
+                {"label": "C2b", "cols": ["ar_ge4"]},
+            ],
+            "rows": [{"id": "m1", "model": "Ours", "oov": 71.1, "iv": 88.3, "simple": 73.7, "complex": 75.2, "ar_ge4": 79.5}],
+            "column_filters": [
+                {"key": "c1", "label": "C1", "cols": ["oov", "iv", "ghost_col"]},
+                {"key": "c2a", "label": "C2a", "cols": ["simple", "complex"]},
+                {"key": "c2b", "label": "C2b", "cols": ["ar_ge4"]},
+                {"key": "empty", "label": "Empty", "cols": ["ghost_only"]},
+            ],
+            "column_filter_presets": [
+                {"key": "p1", "label": "C1+C2a", "values": ["c1", "c2a", "ghost"]},
+            ],
+            "default_column_filters": ["c1", "c2a", "ghost"],
+            "saved": {"hasColumnFilters": True, "activeColumnFilters": ["c1", "c2b", "removed"]},
+        }, geo_dir)
+        cfr = col_f_res.get("result") or {}
+        check("column_filters 固定未纳管列、按组显隐列并同步裁剪表头分组与 LaTeX 导出",
+              [g["key"] for g in (cfr.get("columnFilters") or [])] == ["c1", "c2a", "c2b"]
+              and cfr.get("defaults") == ["c1", "c2a"]
+              and cfr.get("visibleDefault") == ["model", "oov", "iv", "simple", "complex"]
+              and cfr.get("visibleAll") == ["model", "oov", "iv", "simple", "complex", "ar_ge4"]
+              and (cfr.get("reconciled") or {}).get("activeColumnFilters") == ["c1", "c2b"]
+              and [g["label"] for g in (cfr.get("groupsDefault") or [])] == ["ID", "C1", "C2a"]
+              and "AR" not in (cfr.get("latexDefault") or "")
+              and "Complex" in (cfr.get("latexDefault") or ""),
+              f"cfr={cfr}")
+
         tip_pos_res = run_table_core(page, {
             "op": "tip_pos",
             "cases": [
@@ -4283,15 +4338,239 @@ def main() -> int:
             config_path.unlink()
         check("公开地址测试配置已清理", not config_path.exists(), str(config_path))
 
-
-        print("\n[17e] 侧边栏一键折叠 DOM/存储运行时探针与层叠回归")
+        print("\n[17e] Visual Reply 2.0 视觉基线、Explorer/Bars/TOC、项目主题色与 HTML Token 注入")
         status, page_bytes, _ = http(f"http://127.0.0.1:{port}/")
-        page_html = page_bytes.decode("utf-8")
-        check("侧栏探针获取首页成功", status == 200 and 'id="rail-reopen"' in page_html)
+        page_html = page_bytes.decode("utf-8", errors="replace")
+        check("首页 2.0 返回 200", status == 200, str(status))
+        check("Playbook 默认主色为深青绿", "--accent: #0f766e;" in page_html and "--accent: #2dd4bf;" in page_html)
+        check("Playbook Headline 升级至 30px 且含 deck 样式",
+              ".canvas-headline { margin: 0; font-size: 30px;" in page_html and ".canvas-deck {" in page_html)
+        check("Playbook 节奏间距与大号指标生效",
+              "gap: 28px; margin-top: 36px;" in page_html
+              and ".kpi-value { font-size: 30px;" in page_html
+              and ".bc-metric { font-size: 28px;" in page_html)
+        check("前端包含项目主题色注册表与窗格应用函数",
+              "var PROJECT_THEMES =" in page_html
+              and "function resolveProjectTheme(" in page_html
+              and "function applyPaneTheme(" in page_html
+              and "rail-proj-dot" in page_html)
+        check("前端包含 Explorer / Bars / TOC 渲染与绑定",
+              "function renderExplorer(" in page_html
+              and "function bindExplorers(" in page_html
+              and "function renderBars(" in page_html
+              and "function bindCanvasToc(" in page_html
+              and "function artifactFrameUrl(" in page_html)
+
+        explorer_shorthand = json.dumps({
+            "headline": "闭环探索器顶层简写",
+            "deck": "一句话说明核心架构，无需反复点抽屉。",
+            "accent": "indigo",
+            "tabs": [
+                {
+                    "step": "01",
+                    "label": "编码",
+                    "title": "状态压缩",
+                    "summary": "增量编码减少计算量",
+                    "points": ["固定槽位", "低延迟"],
+                    "code": "z = enc(x)",
+                    "metrics": [{"label": "压缩比", "value": "16x", "status": "ok"}],
+                }
+            ],
+        }, ensure_ascii=False)
+        code, exp_pub = publish(port, cache, explorer_shorthand, "Explorer 简写发布")
+        check("publish auto 识别顶层 tabs 为 json",
+              code == 0 and exp_pub.get("format") == "json", str(exp_pub)[:300])
+
+        bars_shorthand = json.dumps({
+            "headline": "横向对比条顶层简写",
+            "unit": "%",
+            "baseline": 72.0,
+            "bars": [
+                {"label": "Ours", "value": 88.4, "delta": "+16.4%", "tone": "accent"},
+                {"label": "Base", "value": 72.0, "tone": "muted"},
+            ],
+        }, ensure_ascii=False)
+        code, bars_pub = publish(port, cache, bars_shorthand, "Bars 简写发布")
+        check("publish auto 识别顶层 bars 为 json",
+              code == 0 and bars_pub.get("format") == "json", str(bars_pub)[:300])
+
+        token_html = "<!DOCTYPE html><html><head><title>Token Demo</title></head><body><h1 style='color:var(--accent)'>Hi</h1></body></html>"
+        code, html_pub = publish(port, cache, token_html, "Token 注入测试")
+        check("HTML Artifact 发布成功", code == 0 and html_pub.get("format") == "html", str(html_pub)[:300])
+        status, raw_bytes, _ = http(f"http://127.0.0.1:{port}/artifact/latest")
+        raw_art = raw_bytes.decode("utf-8", errors="replace")
+        check("裸 /artifact/latest 保持原文一致（不注入）",
+              status == 200 and raw_art == token_html, raw_art[:200])
+        status, themed_bytes, _ = http(f"http://127.0.0.1:{port}/artifact/latest?themed=1&theme=dark&accent=%234338ca")
+        themed_art = themed_bytes.decode("utf-8", errors="replace")
+        check("带 themed=1 注入 Design Tokens 与主题桥接",
+              status == 200
+              and 'id="vr-design-tokens"' in themed_art
+              and 'id="vr-theme-bridge"' in themed_art
+              and 'd.dataset.theme="dark"' in themed_art
+              and "#4338ca" in themed_art
+              and "<title>Token Demo</title>" in themed_art,
+              themed_art[:400])
+        status, xss_bytes, _ = http(f"http://127.0.0.1:{port}/artifact/latest?themed=1&theme=light&accent=red%3B%7D%3C%2Fstyle%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E")
+        xss_art = xss_bytes.decode("utf-8", errors="replace")
+        check("非法 accent 参数被白名单安全过滤",
+              status == 200
+              and "alert(1)" not in xss_art
+              and "--accent:#0f766e;" in xss_art,
+              xss_art[:400])
+
+        doctype_only = "<!DOCTYPE html><body><p>std</p></body>"
+        code, dt_pub = publish(port, cache, doctype_only, "Doctype 标准模式测试")
+        check("Doctype 无 head HTML 发布成功", code == 0 and dt_pub.get("format") == "html")
+        status, dt_bytes, _ = http(f"http://127.0.0.1:{port}/artifact/latest?themed=1&theme=light")
+        dt_art = dt_bytes.decode("utf-8", errors="replace")
+        check("无 head 文档注入不破坏 <!DOCTYPE html> 首位声明",
+              status == 200 and dt_art.startswith("<!DOCTYPE html>") and 'id="vr-design-tokens"' in dt_art,
+              dt_art[:200])
+
+        comment_head = "<!DOCTYPE html><html><!-- <head> fake --></head> --><head><title>Real</title></head><body>ok</body></html>"
+        code, ch_pub = publish(port, cache, comment_head, "注释伪装 head 测试")
+        check("含注释 head HTML 发布成功", code == 0 and ch_pub.get("format") == "html")
+        status, ch_bytes, _ = http(f"http://127.0.0.1:{port}/artifact/latest?themed=1&theme=dark")
+        ch_art = ch_bytes.decode("utf-8", errors="replace")
+        real_head_pos = ch_art.find("<head><style id=\"vr-design-tokens\">")
+        comment_end_pos = ch_art.find("-->")
+        check("注释中的伪 <head> 被跳过，注入落于真实 <head> 之后",
+              status == 200 and real_head_pos > comment_end_pos and 'e.source!==window.parent' in ch_art,
+              ch_art[:300])
+
+        mixed_nl = "<!DOCTYPE html>\r<!-- a -->\r\n<html><head><title>CR</title></head><body>ok</body></html>"
+        code, cr_pub = publish(port, cache, mixed_nl, "混用换行符注入测试")
+        check("混用 CR/LF HTML 发布成功", code == 0 and cr_pub.get("format") == "html")
+        status, cr_bytes, _ = http(f"http://127.0.0.1:{port}/artifact/latest?themed=1&theme=light")
+        cr_art = cr_bytes.decode("utf-8", errors="replace")
+        check("混用 \\r 与 \\n 时注入精确落于真实 <head> 之后且不截断 doctype",
+              status == 200
+              and cr_art.startswith("<!DOCTYPE html>\r<!-- a -->\r\n<html><head><style id=\"vr-design-tokens\">"),
+              cr_art[:180])
+
+        check("Markdown 抽屉出口启用 sanitizeHtml 清洗并拦截 SVG 动画",
+              "function sanitizeHtml(" in page_html
+              and "sanitizeHtml(marked.parse(" in page_html
+              and "SVG: true" in page_html
+              and "ANIMATE: true" in page_html)
+        check("applyPaneTheme 不覆写图表色板 --vc-0 且设置对比度 --accent-fg",
+              "pane.el.style.setProperty('--accent-fg'" in page_html
+              and "pane.el.style.setProperty('--vc-0'" not in page_html)
+        check("syncArtifact 按原始 URL 缓存避免主题切换重载 iframe",
+              "rawUrl === pane.viewer.artifactKey" in page_html)
+        check("实时面板快照保存并恢复 Explorer 激活标签与焦点",
+              "snap.explorers.push(" in page_html and "activateExplorerTab(box, targetIdx" in page_html)
+        check("Bars 支持容器查询、负值零轴与有限数解析",
+              "container-type: inline-size;" in page_html
+              and "function parseFiniteNum(" in page_html
+              and "bars-zero-axis" in page_html)
+        check("Phase 1.5 壳层降噪：极简顶栏 Popover、260px 侧栏与悬浮抽屉",
+              'id="more-btn"' in page_html
+              and 'id="more-menu"' in page_html
+              and 'id="menu-backdrop"' in page_html
+              and 'id="drawer-backdrop"' in page_html
+              and 'id="crumb-proj"' in page_html
+              and "flex: 0 0 260px;" in page_html
+              and "width: min(296px, calc(100vw - 24px));" in page_html
+              and "body.drawer-open #stage { margin-right:" not in page_html)
+        check("Phase 1.5 交互边界：时间线保活侧栏、Popover 焦点归还、抽屉 inert 隔离与侧栏键盘操作",
+              "if (nextView === 'feed') setRailOpen(true, true);" in page_html
+              and "app.railOpen" not in page_html
+              and "function setDrawerBackgroundInert(" in page_html
+              and "drawer.inert = true;" in page_html
+              and "closeMoreMenu(true);" in page_html
+              and ".rail-card:focus-within .rail-actions" in page_html
+              and ".rail-card:hover .rail-unread" in page_html)
+
         if shutil.which("node"):
-            geo_dir = Path(tempfile.mkdtemp(prefix="vr-rail-probe-"))
-            probe_page = geo_dir / "page.html"
+            node_probe = r"""
+const fs = require('fs');
+const vm = require('vm');
+const page = fs.readFileSync(process.argv[2], 'utf8');
+const sStart = page.lastIndexOf('<script>');
+const sEnd = page.lastIndexOf('</script>');
+if (sStart < 0 || sEnd <= sStart) { console.error('NO_SCRIPT'); process.exit(2); }
+const src = page.slice(sStart + 8, sEnd);
+function extractFn(name) {
+  const idx = src.indexOf('function ' + name + '(');
+  if (idx < 0) throw new Error('missing ' + name);
+  let depth = 0, started = false, end = idx;
+  for (let i = idx; i < src.length; i++) {
+    if (src[i] === '{') { depth++; started = true; }
+    else if (src[i] === '}') { depth--; if (started && depth === 0) { end = i + 1; break; } }
+  }
+  return src.slice(idx, end);
+}
+const themesMatch = src.match(/var PROJECT_THEMES = \[[\s\S]*?\];/);
+const code = [
+  'var app = { theme: "light" };',
+  themesMatch[0],
+  extractFn('escapeHtml'),
+  'var escapeAttr = escapeHtml;',
+  extractFn('parseHexRgb'),
+  extractFn('hexToSoftRgba'),
+  extractFn('relativeLuminance'),
+  extractFn('contrastRatio'),
+  extractFn('accentContrastFg'),
+  extractFn('hashProjectName'),
+  extractFn('resolveProjectTheme'),
+  extractFn('parseFiniteNum'),
+  extractFn('renderExplorer'),
+  extractFn('renderBars'),
+  'function registerDrawer(p, payload) { var k = "d" + (++p.viewer.drawerSeq); p.viewer.drawer[k] = payload; return k; }',
+  'module.exports = { resolveProjectTheme, parseFiniteNum, renderExplorer, renderBars };'
+].join('\n');
+const sandbox = { module: { exports: {} }, exports: {} };
+vm.runInNewContext(code, sandbox);
+const api = sandbox.module.exports;
+const lowContrast = api.resolveProjectTheme('demo', '#ffffff', 'light');
+const midGrayLowContrast = api.resolveProjectTheme('demo', '#949494', 'light');
+const customDark = api.resolveProjectTheme('demo', '#0f766e', 'light');
+const pane = { name: 'primary', viewer: { explorerSeq: 0, drawerSeq: 0, drawer: {} } };
+const expHtml = api.renderExplorer(pane, {
+  title: 'Ex', default_tab: 0.5,
+  tabs: [{ label: 'Dup', title: 'T1' }, { label: 'Dup', title: 'T2' }, { label: 'Dup#1', title: 'T3' }]
+});
+const expKeys = Array.from(expHtml.matchAll(/data-exp-key="([^"]+)"/g)).map(x => x[1]);
+const barsHtml = api.renderBars(pane, {
+  title: 'B', unit: '%', baseline: 0,
+  items: [
+    { label: 'Missing', value: null },
+    { label: 'Blank', value: '   ' },
+    { label: 'Inf', value: 1e400 },
+    { label: 'HugeNeg', value: -1e308 },
+    { label: 'HugePos', value: 1e308, delta: '+max' }
+  ]
+});
+console.log(JSON.stringify({
+  lowContrastFallback: lowContrast.key !== 'custom' && midGrayLowContrast.key !== 'custom',
+  customFgWhite: customDark.fg === '#ffffff',
+  expFallbackZero: expHtml.includes('data-exp-tab="0"') && expHtml.includes('aria-selected="true"') && expHtml.includes('tabindex="0"') && expKeys.length === 3 && new Set(expKeys).size === 3,
+  barsNullDash: (barsHtml.match(/>—</g) || []).length >= 3,
+  barsNoNaN: !barsHtml.includes('NaN'),
+  barsHasZeroAxis: barsHtml.includes('bars-zero-axis'),
+  barsHasZeroBaseline: barsHtml.includes('bars-baseline'),
+  barsHasDeltaAttr: barsHtml.includes('data-has-delta="true"')
+}));
+"""
+            probe_page = geo_dir / "page_v2.html"
             probe_page.write_text(page_html, encoding="utf-8")
+            probe_js = geo_dir / "probe_v2.js"
+            probe_js.write_text(node_probe, encoding="utf-8")
+            res = subprocess.run(["node", str(probe_js), str(probe_page)], capture_output=True, text=True)
+            probe_ok = res.returncode == 0
+            probe_data = json.loads(res.stdout) if probe_ok and res.stdout.strip() else {}
+            check("Node 2.0 运行时探针执行成功", probe_ok, res.stderr[:300])
+            check("低对比度自定义主色安全回落且深色主色选白字",
+                  probe_data.get("lowContrastFallback") and probe_data.get("customFgWhite"), str(probe_data))
+            check("Explorer 非整数 default_tab 安全回落 0 且面板可聚焦",
+                  probe_data.get("expFallbackZero"), str(probe_data))
+            check("Bars 缺失/非有限/负值/零基准渲染正确且无 NaN",
+                  probe_data.get("barsNullDash") and probe_data.get("barsNoNaN")
+                  and probe_data.get("barsHasZeroAxis") and probe_data.get("barsHasZeroBaseline")
+                  and probe_data.get("barsHasDeltaAttr"), str(probe_data))
+
             rail_probe = r"""
 const fs = require('fs');
 const vm = require('vm');
@@ -4515,12 +4794,265 @@ console.log(JSON.stringify({ desktopClosed, desktopOpen, compactOpen, compactAft
             check("减少动态效果规则位于桌面与窄屏侧栏样式之后避免被层叠覆盖",
                   rm_pos > mq_pos > 0, f"rm={rm_pos}, mq={mq_pos}")
             check("浮层快捷键隔离与 Escape 分层消费及 IME 保护存在",
-                  "if (drawerOpen()) return;" in page_html
+                  "if (drawerOpen() || moreMenuOpen()) return;" in page_html
                   and "if (ev.isComposing || ev.keyCode === 229) return;" in page_html
                   and "var railToggle = $('#rail-toggle');" in page_html
                   and "try {\n    bind();" in page_html)
 
-            shutil.rmtree(geo_dir, ignore_errors=True)
+        print("\n[17f] Visual Reply 2.0 Phase 2 混合画布（visual/html/svg）、Explorer 内嵌与安全沙箱回归")
+        visual_shorthand = json.dumps({
+            "headline": "混合画布自由拓扑对比",
+            "html": "<div class='g'><div data-vr-drawer='a'>方案 A</div></div>",
+            "drawers": {"a": {"title": "方案 A", "details": "详情"}},
+        }, ensure_ascii=False)
+        code, vis_pub = publish(port, cache, visual_shorthand, "Visual 简写发布")
+        check("publish auto 识别 headline+html 顶层简写为 json",
+              code == 0 and vis_pub.get("format") == "json", str(vis_pub)[:300])
+
+        plain_json_with_html_key = json.dumps({"html": "<b>not canvas</b>"})
+        code, plain_pub = publish(port, cache, plain_json_with_html_key, "无 headline 普通 JSON")
+        check("无 headline 的普通 JSON 不被误判为 json 画布",
+              code == 0 and plain_pub.get("format") == "md", str(plain_pub)[:300])
+
+        check("PAGE_HTML 含混合画布清洗、Shadow DOM 挂载与沙箱 iframe 桥接",
+              "function decodeCssEscapes(" in page_html
+              and "function sanitizeVisualCss(" in page_html
+              and "function sanitizeVisualHtml(" in page_html
+              and "function renderVisual(" in page_html
+              and "function mountVisuals(" in page_html
+              and "function buildVisualIframeSrcdoc(" in page_html
+              and "function handleVisualBridgeMessage(" in page_html
+              and "ev.source !== entry.iframe.contentWindow" in page_html
+              and "if (entry.pane && entry.pane.el && entry.pane.el.hidden) return;" in page_html
+              and "clearPaneVisualTokens(pane);" in page_html
+              and "vr-visual-ready" in page_html
+              and "vr-restore-focus" in page_html
+              and 'id="vr-vis-wrap"' in page_html)
+
+        skill_md = (Path(__file__).resolve().parent.parent / "SKILL.md").read_text(encoding="utf-8")
+        fm_match = re.match(r"^---\n(.*?)\n---", skill_md, re.S)
+        fm_text = fm_match.group(1) if fm_match else ""
+        check("SKILL.md frontmatter <= 200 字且不含 MANDATORY/MUST",
+              bool(fm_text) and len(fm_text) <= 200
+              and "MANDATORY" not in fm_text and "MUST" not in fm_text,
+              f"len={len(fm_text)}")
+        check("SKILL.md 包含 visual 混合画布原语与架构对比路由纠偏规则",
+              '"type": "visual"' in skill_md
+              and "data-vr-drawer" in skill_md
+              and "禁止用带主观 1–5 分" in skill_md)
+
+        if shutil.which("node"):
+            vis_probe = r"""
+const fs = require('fs');
+const vm = require('vm');
+const page = fs.readFileSync(process.argv[2], 'utf8');
+const sStart = page.lastIndexOf('<script>');
+const sEnd = page.lastIndexOf('</script>');
+const src = page.slice(sStart + 8, sEnd);
+function extractFn(name) {
+  const idx = src.indexOf('function ' + name + '(');
+  if (idx < 0) throw new Error('missing ' + name);
+  let depth = 0, started = false, end = idx;
+  for (let i = idx; i < src.length; i++) {
+    if (src[i] === '{') { depth++; started = true; }
+    else if (src[i] === '}') { depth--; if (started && depth === 0) { end = i + 1; break; } }
+  }
+  return src.slice(idx, end);
+}
+const code = [
+  'var app = { theme: "dark" };',
+  'var visualIframeRegistry = Object.create(null); var visualTokenSeq = 0;',
+  'var drawerPrevFocus = null; var drawerPrevTarget = null;',
+  extractFn('escapeHtml'),
+  'var escapeAttr = escapeHtml;',
+  extractFn('parseFiniteNum'),
+  extractFn('decodeCssEscapes'),
+  extractFn('stripCssFunctionCall'),
+  extractFn('sanitizeVisualCss'),
+  extractFn('buildVisualIframeSrcdoc'),
+  extractFn('makeVisualKey'),
+  extractFn('renderVisual'),
+  extractFn('handleVisualBridgeMessage'),
+  extractFn('renderExplorer'),
+  extractFn('normalizeCanvas'),
+  extractFn('isPaneStale'),
+  extractFn('loadBoard'),
+  extractFn('openSplit'),
+  extractFn('closeSplit'),
+  extractFn('closeDrawer'),
+  'function registerDrawer(p, payload) { var k = "d" + (++p.viewer.drawerSeq); p.viewer.drawer[k] = payload; return k; }',
+  'var postThemeCalls = 0; function postArtifactTheme() { postThemeCalls++; }',
+  'var openDrawerCalls = []; function openDrawer(p, t) { openDrawerCalls.push({ p, t }); }',
+  'var renderIntoPaneCalls = 0; function renderIntoPane() { renderIntoPaneCalls++; }',
+  'var renderRailCalls = 0; function renderRail() { renderRailCalls++; }',
+  'function clearPaneVisualTokens() {} function writeUrl() {} function refitPanes() {} function renderSplitSelect() {} function renderSplitReplies() {} function setStatus() {} function toast() {} function clock() { return "00:00"; } function snapshotPaneView() { return null; } function restorePaneView() {} function loadSessionReplies() { return Promise.resolve([]); } function renderEmptyPane() {}',
+  'var secPaneEl = { hidden: false }; var stageEl = { dataset: {} };',
+  'function splitVisible() { return !secPaneEl.hidden; }',
+  'function $(sel) { if (sel === "#pane-secondary") return secPaneEl; if (sel === "#stage") return stageEl; return null; }',
+  'var fetchQueue = []; function fetchJSON() { return new Promise(function (resolve, reject) { fetchQueue.push({ resolve: resolve, reject: reject }); }); }',
+  'var drawer = { classList: { contains: function () { return true; }, remove: function () {} }, setAttribute: function () {}, inert: false, contains: function () { return false; } };',
+  'function drawerOpen() { return true; } function setDrawerBackgroundInert() {}',
+  'var document = { activeElement: null, body: { classList: { remove: function () {} } }, contains: function () { return false; } };',
+  'var panes = { primary: { name: "primary", boardId: "", sessionId: "", canvasRoot: null, viewer: {} }, secondary: { name: "secondary", el: secPaneEl, boardId: "", sessionId: "", viewer: {} } };',
+  'module.exports = { sanitizeVisualCss, buildVisualIframeSrcdoc, makeVisualKey, renderVisual, handleVisualBridgeMessage, renderExplorer, normalizeCanvas, loadBoard, openSplit, closeSplit, closeDrawer, getState: function () { return { renderIntoPaneCalls, renderRailCalls, resetRailCalls: function () { renderRailCalls = 0; }, panes, secPaneEl, visualIframeRegistry, setSecHidden: function (v) { secPaneEl.hidden = v; }, fetchQueue, setPrevTarget: function (t) { drawerPrevTarget = t; } }; } };'
+].join('\n');
+const sandbox = { module: { exports: {} }, exports: {}, Promise };
+vm.runInNewContext(code, sandbox);
+const api = sandbox.module.exports;
+
+const manyImageSets = Array.from({ length: 60 }, (_, i) => `.c${i}{background-image:image-set("https://evil.test/a)${i}.png" 1x);}`).join('\n');
+const cleanCss = api.sanitizeVisualCss(
+  '@\\69mport url("https://evil.test/x.css"); @font-face{font-family:x;src:url(https://evil.test/f.woff2)} .a{background:\\75\\72\\6c("https://evil.test/p.png");background-image:image-set("https://evil.test/a.png" 1x);fill:url(#grad1);width:exp/**/ression(1);color:var(--accent);}\n' + manyImageSets
+);
+const pane = { name: 'primary', viewer: { explorerSeq: 0, drawerSeq: 0, drawer: {}, visuals: Object.create(null), visualSeq: 0, visualKeyCounts: Object.create(null) } };
+const hostHtml = api.renderVisual(pane, {
+  title: '架构图', caption: '点击节点', html: '<div data-vr-drawer="c1">C1</div>',
+  css: '.a{color:var(--accent)}', drawers: { c1: { title: 'Plan C', details: 'ok' } }, details: 'sec detail',
+  interactive: 'false'
+});
+const iframeHtml = api.renderVisual(pane, {
+  title: '交互微件', html: '<div>ok</div>', interactive: true, height: 9999
+});
+const srcdoc = api.buildVisualIframeSrcdoc(
+  { html: '<div>hi</div><script>1</script>', css: '.x{color:var(--accent)}</style><script>alert(1)</script>' },
+  { accent: '#2dd4bf', soft: 'rgba(45,212,191,.14)', fg: '#0d1117' },
+  'tok-1'
+);
+const expWithVis = api.renderExplorer(pane, {
+  title: 'ExpVis',
+  tabs: [
+    { label: '纯图', title: '图解', visual: { svg: '<svg viewBox="0 0 10 10"></svg>' } },
+    { label: '图加码', title: '双栏加图', code: 'x = 1', html: '<div>diagram</div>' }
+  ]
+});
+const norm = api.normalizeCanvas({ headline: 'H', svg: '<svg></svg>' });
+
+// 1) Verify iframe shrink to 120px floor when height collapses to 0
+const st = api.getState();
+const fakeWin = {};
+const fakeIframe = { isConnected: true, contentWindow: fakeWin, style: { height: '500px' }, closest: () => null };
+st.visualIframeRegistry['tok-resize'] = { pane: { name: 'primary', el: { hidden: false }, viewer: { drawer: {} } }, iframe: fakeIframe, drawers: {}, visKey: 'k1' };
+api.handleVisualBridgeMessage({ source: fakeWin, data: { type: 'vr-visual-resize', token: 'tok-resize', height: 230 } });
+const heightAfter230 = fakeIframe.style.height;
+api.handleVisualBridgeMessage({ source: fakeWin, data: { type: 'vr-visual-resize', token: 'tok-resize', height: 0 } });
+const heightAfterZero = fakeIframe.style.height;
+
+// Verify srcdoc measure() posts 0 when visible and skips when hidden (0x0)
+const cleanSrcdoc = api.buildVisualIframeSrcdoc(
+  { html: '<div>ok</div>', css: '' },
+  { accent: '#2dd4bf', soft: 'rgba(45,212,191,.14)', fg: '#0d1117' },
+  'tok-measure'
+);
+const mStart = cleanSrcdoc.indexOf('<script>') + 8;
+const mEnd = cleanSrcdoc.indexOf('</script>');
+const bridgeSrc = cleanSrcdoc.slice(mStart, mEnd);
+const posted = [];
+let mockRect = { width: 640, height: 0 };
+let mockClientWidth = 640;
+const listeners = {};
+const iframeCtx = {
+  document: {
+    documentElement: { dataset: {}, style: { setProperty: () => {} }, get clientWidth() { return mockClientWidth; } },
+    body: { offsetHeight: 0 },
+    getElementById: (id) => id === 'vr-vis-wrap' ? { getBoundingClientRect: () => mockRect } : null,
+    addEventListener: () => {},
+    querySelectorAll: () => []
+  },
+  window: {
+    parent: { postMessage: (msg) => posted.push(msg) },
+    addEventListener: (ev, fn) => { listeners[ev] = fn; }
+  }
+};
+iframeCtx.window.window = iframeCtx.window;
+vm.runInNewContext(bridgeSrc, iframeCtx);
+listeners.message({ source: iframeCtx.window.parent, data: { type: 'vr-measure' } });
+const visibleZeroPosted = posted.some(m => m.type === 'vr-visual-resize' && m.height === 0);
+posted.length = 0;
+mockRect = { width: 0, height: 0 };
+mockClientWidth = 0;
+listeners.message({ source: iframeCtx.window.parent, data: { type: 'vr-measure' } });
+const hiddenZeroSkipped = !posted.some(m => m.type === 'vr-visual-resize');
+
+// 2) Verify injective visual keys & Shadow DOM focus restore when a new visual section is prepended
+const keyPane = { name: 'primary', viewer: { visuals: Object.create(null), visualSeq: 0, visualKeyCounts: Object.create(null) } };
+const kA = api.makeVisualKey(keyPane, { id: 'Dup' }, '', '<div>1</div>', '');
+const kB = api.makeVisualKey(keyPane, { id: 'Dup' }, '', '<div>2</div>', '');
+const kC = api.makeVisualKey(keyPane, { id: 'Dup#1' }, '', '<div>3</div>', '');
+const keysInjective = new Set([kA, kB, kC]).size === 3;
+
+const oldSec = { title: 'Same', html: '<button data-vr-drawer="shared">Btn</button>', drawers: { shared: { title: 'SameTitle', details: 'OLD details' } } };
+const newSec = { title: 'Same', html: '<button data-vr-drawer="shared">Btn</button>', drawers: { shared: { title: 'SameTitle', details: 'NEW details' } } };
+const pBefore = { name: 'primary', viewer: { drawerSeq: 0, drawer: {}, visuals: Object.create(null), visualSeq: 0, visualKeyCounts: Object.create(null) } };
+api.renderVisual(pBefore, oldSec);
+const oldKeyBefore = pBefore.viewer.visuals.v1.key;
+const pAfter = { name: 'primary', viewer: { drawerSeq: 0, drawer: {}, visuals: Object.create(null), visualSeq: 0, visualKeyCounts: Object.create(null) } };
+api.renderVisual(pAfter, newSec);
+api.renderVisual(pAfter, oldSec);
+const newKeyAfter = pAfter.viewer.visuals.v1.key;
+const oldKeyAfter = pAfter.viewer.visuals.v2.key;
+let focusedLabel = '';
+const makeBtn = (label) => ({ getAttribute: (a) => a === 'data-vr-drawer' ? 'shared' : null, focus: () => { focusedLabel = label; } });
+st.panes.primary.canvasRoot = {
+  querySelectorAll: (sel) => sel === '.vis-host' ? [
+    { dataset: { visId: 'v1', visKey: newKeyAfter }, shadowRoot: { querySelectorAll: () => [makeBtn('NEW')] } },
+    { dataset: { visId: 'v2', visKey: oldKeyAfter }, shadowRoot: { querySelectorAll: () => [makeBtn('OLD')] } }
+  ] : []
+};
+st.setPrevTarget({ kind: 'shadow', paneName: 'primary', visKey: oldKeyBefore, visId: 'v1', key: 'shared', keyIdx: 0 });
+api.closeDrawer();
+
+// 3) Verify late openSplit('board:...') after closeSplit / reopen / reject does NOT render or rebuild rail
+st.setSecHidden(false);
+const lateSplit1 = api.openSplit('board:board-1', { silent: true });
+api.closeSplit();
+st.setSecHidden(true);
+st.resetRailCalls();
+st.fetchQueue[0].resolve({ board: { id: 'board-1', format: 'md' }, content: 'late' });
+
+const lateSplit2 = api.openSplit('board:board-2', { silent: true });
+const lateSplit3 = api.openSplit('board:board-3', { silent: true });
+st.resetRailCalls();
+st.fetchQueue[1].reject(new Error('stale fail'));
+Promise.all([lateSplit1, lateSplit2]).then(() => {
+  const staleRailCalls = api.getState().renderRailCalls;
+  const staleRenderCalls = api.getState().renderIntoPaneCalls;
+  st.fetchQueue[2].resolve({ board: { id: 'board-3', format: 'md' }, content: 'fresh' });
+  return lateSplit3.then(() => {
+    console.log(JSON.stringify({
+      cssStrippedDanger: !cleanCss.includes('@import') && !cleanCss.includes('@font-face') && !cleanCss.includes('image-set') && !cleanCss.includes('evil.test') && !cleanCss.includes('expression'),
+      cssKeptSafe: cleanCss.includes('url(#grad1)') && cleanCss.includes('var(--accent)'),
+      hostRendered: hostHtml.includes('class="vis-host"') && !hostHtml.includes('class="vis-iframe"') && hostHtml.includes('data-drawer="d1"') && Boolean(pane.viewer.visuals.v1.drawers.c1),
+      iframeClamped: iframeHtml.includes('class="vis-iframe"') && iframeHtml.includes('sandbox="allow-scripts"') && iframeHtml.includes('height:1200px'),
+      srcdocSafe: srcdoc.includes('id="vr-design-tokens"') && srcdoc.includes('id="vr-vis-wrap"') && srcdoc.includes('vr-visual-ready') && srcdoc.includes('vr-restore-focus') && srcdoc.includes('vr-visual-drawer') && srcdoc.includes('vr-visual-resize') && srcdoc.includes('vr-measure') && !srcdoc.includes('</style><script>alert(1)'),
+      expEmbeddedBoth: expWithVis.includes('class="exp-visual"') && expWithVis.includes('class="exp-visual-full"') && expWithVis.includes('data-layout="split"'),
+      normShorthand: norm.sections.length === 1 && norm.sections[0].type === 'visual',
+      shrinkToFloor: heightAfter230 === '230px' && heightAfterZero === '120px' && visibleZeroPosted && hiddenZeroSkipped,
+      focusSurvivesPrepend: keysInjective && oldKeyBefore === oldKeyAfter && newKeyAfter !== oldKeyAfter && focusedLabel === 'OLD',
+      lateSplitDropped: staleRenderCalls === 0 && staleRailCalls === 0 && api.getState().renderIntoPaneCalls === 1 && api.getState().renderRailCalls === 1
+    }));
+  });
+});
+"""
+            vis_probe_js = geo_dir / "probe_v2_phase2.js"
+            vis_probe_js.write_text(vis_probe, encoding="utf-8")
+            vres = subprocess.run(["node", str(vis_probe_js), str(probe_page)], capture_output=True, text=True)
+            vok = vres.returncode == 0
+            vdata = json.loads(vres.stdout) if vok and vres.stdout.strip() else {}
+            check("Node Phase 2 混合画布探针执行成功", vok, vres.stderr[:300])
+            check("sanitizeVisualCss 拦截危险 CSS（含 60+ 处 image-set 与引号内括号）并保留安全片段与主题变量",
+                  vdata.get("cssStrippedDanger") and vdata.get("cssKeptSafe"), str(vdata))
+            check("renderVisual 默认输出 Shadow DOM 宿主并注册抽屉，interactive 模式限高并沙箱化",
+                  vdata.get("hostRendered") and vdata.get("iframeClamped"), str(vdata))
+            check("buildVisualIframeSrcdoc 注入主题/抽屉/自适应高度桥接并转义闭合标签",
+                  vdata.get("srcdocSafe"), str(vdata))
+            check("Explorer 支持 tabs[] 内嵌纯 visual 及 code+visual 双模式布局",
+                  vdata.get("expEmbeddedBoth") and vdata.get("normShorthand"), str(vdata))
+            check("iframe 缩高在内容归零时回到 120px 下限且隐藏态不误报",
+                  vdata.get("shrinkToFloor"), str(vdata))
+            check("Shadow DOM 视觉块键单射且前插同抽屉键区块后仍归还焦点给原按钮",
+                  vdata.get("focusSurvivesPrepend"), str(vdata))
+            check("closeSplit 后延迟返回的 loadBoard 响应不会重绘隐藏分屏",
+                  vdata.get("lateSplitDropped"), str(vdata))
 
     finally:
         print("\n[18] 清理")

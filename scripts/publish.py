@@ -84,7 +84,8 @@ def detect_format(content: str) -> str:
         except ValueError:
             data = None
         if isinstance(data, dict) and (
-            any(k in data for k in ("sections", "nodes", "cards"))
+            any(k in data for k in ("sections", "nodes", "cards", "tabs", "bars"))
+            or ("headline" in data and any(k in data for k in ("visual", "html", "svg")))
             or ("columns" in data and "rows" in data)
             or "chart_type" in data
             or (("matrix" in data or "cells" in data) and "x_labels" in data)
