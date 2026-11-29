@@ -737,6 +737,39 @@ try {
     out.values = (data.rows || []).map(function (r) { return api.getCell(r, data.key); });
   } else if (data.op === 'parse') {
     out.values = (data.cells || []).map(function (raw) { return api.parseCell(raw); });
+  } else if (data.op === 'normalize_rows') {
+    out.rows = api.normalizeRows(data.rows);
+  } else if (data.op === 'infer_columns') {
+    out.columns = api.inferColumns(data.columns, data.rows);
+  } else if (data.op === 'normalize_filters') {
+    var nf = api.normalizeFilters(data.filters);
+    out.filters = nf;
+    out.presets = api.normalizeFilterPresets(data.filter_presets, nf);
+    out.defaults = api.validateFilterKeys(data.default_filters, nf);
+  } else if (data.op === 'select_rows') {
+    var selected = api.selectRows(data);
+    out.rows = selected.map(function (r) { return r.id; });
+    out.ranks = data.columns ? api.rankColumns(data.columns, selected) : {};
+    out.excluded = api.isBaselineExcluded(data.rows, data.baselineId, data.activeFilters);
+  } else if (data.op === 'filter_meta') {
+    out.counts = api.countByFilter(data.rows, data.filters);
+    out.presetActive = api.isPresetActive(data.activeFilters, data.presetValues);
+  } else if (data.op === 'reconcile_filters') {
+    out.state = api.reconcileFilterState(data.saved, data.current);
+  } else if (data.op === 'export_visible') {
+    var vis = api.selectRows(data);
+    out.rows = vis.map(function (r) { return r.id; });
+    out.latex = api.toLatex(data.columns, vis, data.groups, data.opts || {});
+    out.markdown = api.toMarkdown(data.columns, vis, {});
+    out.csv = api.toCsv(data.columns, vis);
+  } else if (data.op === 'tip_pos') {
+    if (typeof api.computeTipPosition !== 'function') {
+      out.error = 'missing computeTipPosition';
+    } else {
+      out.cases = (data.cases || []).map(function (c) {
+        return api.computeTipPosition(c);
+      });
+    }
   } else {
     out.error = 'unknown op';
   }
@@ -748,27 +781,499 @@ console.log(JSON.stringify({ ok: true, result: out }));
 """
 
 
-def run_table_core(page: str, payload: dict, workdir: Path) -> dict:
-    """抽出 PAGE_HTML 里的纯表格核心，在本机 node 的 vm 沙箱里实跑。"""
+TABLE_UI_DRIVER = r"""
+const vm = require('vm');
+const fs = require('fs');
+
+const code = fs.readFileSync(process.argv[2], 'utf8');
+const data = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+
+function decodeHtml(str) {
+  return String(str)
+    .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(Number(n)); })
+    .replace(/&#x([0-9a-fA-F]+);/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function matchesPart(el, part) {
+  if (!el || el.nodeType !== 1 || !part) return false;
+  var rest = part;
+  var tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+  if (tagMatch) {
+    if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+  while (rest.length) {
+    if (rest[0] === '#') {
+      var idM = rest.slice(1).match(/^[a-zA-Z0-9_-]+/);
+      if (!idM || el.getAttribute('id') !== idM[0]) return false;
+      rest = rest.slice(1 + idM[0].length);
+    } else if (rest[0] === '.') {
+      var clsM = rest.slice(1).match(/^[a-zA-Z0-9_-]+/);
+      if (!clsM || !el.classList.contains(clsM[0])) return false;
+      rest = rest.slice(1 + clsM[0].length);
+    } else if (rest[0] === '[') {
+      var closeIdx = rest.indexOf(']');
+      if (closeIdx < 0) return false;
+      var expr = rest.slice(1, closeIdx);
+      var eqIdx = expr.indexOf('=');
+      if (eqIdx < 0) {
+        if (!el.hasAttribute(expr.trim())) return false;
+      } else {
+        var attrName = expr.slice(0, eqIdx).trim();
+        var attrVal = expr.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+        if (el.getAttribute(attrName) !== attrVal) return false;
+      }
+      rest = rest.slice(closeIdx + 1);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesSelector(el, selector) {
+  var selectors = String(selector || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  for (var s = 0; s < selectors.length; s++) {
+    var parts = selectors[s].split(/\s+/).filter(Boolean);
+    if (!parts.length) continue;
+    if (!matchesPart(el, parts[parts.length - 1])) continue;
+    var cur = el.parentNode;
+    var idx = parts.length - 2;
+    while (idx >= 0 && cur) {
+      if (matchesPart(cur, parts[idx])) idx -= 1;
+      cur = cur.parentNode;
+    }
+    if (idx < 0) return true;
+  }
+  return false;
+}
+
+var VOID_TAGS = { INPUT: true, BR: true, HR: true, IMG: true };
+
+function MockNode(nodeType, tagOrText) {
+  this.nodeType = nodeType;
+  this.parentNode = null;
+  this.children = [];
+  this.attrs = {};
+  this.style = {};
+  this._listeners = {};
+  this._rect = null;
+  this.scrollTop = 0;
+  this.offsetWidth = 0;
+  this.offsetHeight = 0;
+  this.value = '';
+  if (nodeType === 1) {
+    this.tagName = String(tagOrText || 'DIV').toUpperCase();
+  } else {
+    this.nodeValue = String(tagOrText || '');
+  }
+  var self = this;
+  this.classList = {
+    add: function (c) {
+      var list = self.className ? self.className.split(/\s+/).filter(Boolean) : [];
+      if (list.indexOf(c) < 0) list.push(c);
+      self.className = list.join(' ');
+    },
+    remove: function (c) {
+      var list = self.className ? self.className.split(/\s+/).filter(Boolean) : [];
+      self.className = list.filter(function (x) { return x !== c; }).join(' ');
+    },
+    contains: function (c) {
+      var list = self.className ? self.className.split(/\s+/).filter(Boolean) : [];
+      return list.indexOf(c) >= 0;
+    },
+    toggle: function (c, force) {
+      if (force === true) this.add(c);
+      else if (force === false) this.remove(c);
+      else if (this.contains(c)) this.remove(c);
+      else this.add(c);
+    }
+  };
+}
+
+Object.defineProperty(MockNode.prototype, 'className', {
+  get: function () { return this.attrs['class'] || ''; },
+  set: function (v) { this.attrs['class'] = String(v || ''); }
+});
+Object.defineProperty(MockNode.prototype, 'hidden', {
+  get: function () { return Object.prototype.hasOwnProperty.call(this.attrs, 'hidden'); },
+  set: function (v) { if (v) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+});
+Object.defineProperty(MockNode.prototype, 'textContent', {
+  get: function () {
+    if (this.nodeType === 3) return this.nodeValue;
+    return this.children.map(function (c) { return c.textContent; }).join('');
+  },
+  set: function (v) {
+    this.children.forEach(function (c) { c.parentNode = null; });
+    this.children = [];
+    if (v !== null && v !== undefined && String(v) !== '') {
+      var txt = new MockNode(3, String(v));
+      txt.parentNode = this;
+      this.children.push(txt);
+    }
+  }
+});
+Object.defineProperty(MockNode.prototype, 'innerHTML', {
+  get: function () { return ''; },
+  set: function (html) {
+    this.children.forEach(function (c) { c.parentNode = null; });
+    this.children = [];
+    var parsed = parseHtmlFragment(String(html || ''));
+    for (var i = 0; i < parsed.length; i++) {
+      this.appendChild(parsed[i]);
+    }
+  }
+});
+
+MockNode.prototype.appendChild = function (child) {
+  child.parentNode = this;
+  this.children.push(child);
+  return child;
+};
+MockNode.prototype.getAttribute = function (k) {
+  return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+};
+MockNode.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); };
+MockNode.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
+MockNode.prototype.hasAttribute = function (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); };
+MockNode.prototype.contains = function (other) {
+  var cur = other;
+  while (cur) {
+    if (cur === this) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+};
+MockNode.prototype.closest = function (sel) {
+  var cur = this;
+  while (cur) {
+    if (cur.nodeType === 1 && matchesSelector(cur, sel)) return cur;
+    cur = cur.parentNode;
+  }
+  return null;
+};
+MockNode.prototype.querySelectorAll = function (sel) {
+  var out = [];
+  function walk(node) {
+    for (var i = 0; i < node.children.length; i++) {
+      var ch = node.children[i];
+      if (ch.nodeType === 1) {
+        if (matchesSelector(ch, sel)) out.push(ch);
+        walk(ch);
+      }
+    }
+  }
+  walk(this);
+  return out;
+};
+MockNode.prototype.querySelector = function (sel) {
+  var all = this.querySelectorAll(sel);
+  return all.length ? all[0] : null;
+};
+MockNode.prototype.addEventListener = function (type, fn) {
+  if (!this._listeners[type]) this._listeners[type] = [];
+  this._listeners[type].push(fn);
+};
+MockNode.prototype.dispatchEvent = function (ev) {
+  ev = ev || {};
+  ev.type = ev.type || '';
+  ev.target = ev.target || this;
+  ev.defaultPrevented = false;
+  ev._stopped = false;
+  ev.preventDefault = function () { ev.defaultPrevented = true; };
+  ev.stopPropagation = function () { ev._stopped = true; };
+  var nonBubbling = ev.type === 'mouseleave' || ev.type === 'mouseenter' || ev.type === 'scroll';
+  var cur = this;
+  while (cur) {
+    ev.currentTarget = cur;
+    var list = (cur._listeners && cur._listeners[ev.type]) || [];
+    for (var i = 0; i < list.length; i++) list[i].call(cur, ev);
+    if (nonBubbling || ev._stopped) break;
+    cur = cur.parentNode;
+  }
+  return !ev.defaultPrevented;
+};
+MockNode.prototype.getBoundingClientRect = function () {
+  if (this._rect) return this._rect;
+  if (this.classList.contains('tbl-card')) {
+    return { left: 40, top: 100, right: 1040, bottom: 600, width: 1000, height: 500 };
+  }
+  if (this.classList.contains('tbl-cell-note')) {
+    return { left: 200, top: 300, right: 310, bottom: 320, width: 110, height: 20 };
+  }
+  if (this.classList.contains('tbl-tip')) {
+    return { left: 0, top: 0, right: this.offsetWidth || 240, bottom: this.offsetHeight || 48,
+             width: this.offsetWidth || 240, height: this.offsetHeight || 48 };
+  }
+  return { left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 };
+};
+
+function parseAttrs(raw) {
+  var attrs = {};
+  var re = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  var m;
+  while ((m = re.exec(raw)) !== null) {
+    var k = m[1];
+    var v = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+    attrs[k] = decodeHtml(v);
+  }
+  return attrs;
+}
+
+function parseHtmlFragment(html) {
+  var root = new MockNode(1, 'ROOT');
+  var stack = [root];
+  var i = 0;
+  while (i < html.length) {
+    var lt = html.indexOf('<', i);
+    if (lt < 0) {
+      var tail = decodeHtml(html.slice(i));
+      if (tail) stack[stack.length - 1].appendChild(new MockNode(3, tail));
+      break;
+    }
+    if (lt > i) {
+      var txt = decodeHtml(html.slice(i, lt));
+      if (txt) stack[stack.length - 1].appendChild(new MockNode(3, txt));
+    }
+    var gt = -1;
+    var quote = '';
+    for (var j = lt + 1; j < html.length; j++) {
+      var ch = html[j];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        gt = j;
+        break;
+      }
+    }
+    if (gt < 0) break;
+    var inside = html.slice(lt + 1, gt).trim();
+    i = gt + 1;
+    if (!inside) continue;
+    if (inside[0] === '/') {
+      var closeTag = inside.slice(1).trim().toUpperCase();
+      while (stack.length > 1) {
+        var top = stack.pop();
+        if (top.tagName === closeTag) break;
+      }
+      continue;
+    }
+    var selfClose = /\/$/.test(inside);
+    if (selfClose) inside = inside.slice(0, -1).trim();
+    var sp = inside.search(/\s/);
+    var tag = (sp < 0 ? inside : inside.slice(0, sp)).toUpperCase();
+    var attrRaw = sp < 0 ? '' : inside.slice(sp + 1);
+    var el = new MockNode(1, tag);
+    el.attrs = parseAttrs(attrRaw);
+    stack[stack.length - 1].appendChild(el);
+    if (!selfClose && !VOID_TAGS[tag]) stack.push(el);
+  }
+  return root.children;
+}
+
+var docRoot = new MockNode(1, 'BODY');
+var paneEl = new MockNode(1, 'SECTION');
+var canvasPane = new MockNode(1, 'DIV');
+var canvasRoot = new MockNode(1, 'DIV');
+canvasPane.appendChild(canvasRoot);
+paneEl.appendChild(canvasPane);
+docRoot.appendChild(paneEl);
+
+var drawerEl = new MockNode(1, 'ASIDE');
+drawerEl.setAttribute('id', 'drawer');
+['drawer-kicker', 'drawer-title', 'drawer-tags', 'drawer-summary', 'drawer-details',
+ 'drawer-files', 'drawer-files-list'].forEach(function (id) {
+  var n = new MockNode(1, 'DIV');
+  n.setAttribute('id', id);
+  drawerEl.appendChild(n);
+});
+var drawerBody = new MockNode(1, 'DIV');
+drawerBody.className = 'drawer-body';
+drawerEl.appendChild(drawerBody);
+docRoot.appendChild(drawerEl);
+
+var docListeners = {};
+var documentMock = {
+  body: docRoot,
+  querySelector: function (sel) { return docRoot.querySelector(sel); },
+  querySelectorAll: function (sel) { return docRoot.querySelectorAll(sel); },
+  createElement: function (tag) { return new MockNode(1, tag); },
+  addEventListener: function (t, fn) {
+    if (!docListeners[t]) docListeners[t] = [];
+    docListeners[t].push(fn);
+  }
+};
+var windowMock = {
+  innerWidth: 1200,
+  innerHeight: 800,
+  addEventListener: function () {}
+};
+
+var sandbox = {
+  console: console,
+  document: documentMock,
+  window: windowMock,
+  navigator: {},
+  $: function (sel, r) { return (r || documentMock).querySelector(sel); },
+  $$: function (sel, r) { return (r || documentMock).querySelectorAll(sel); },
+  drawer: drawerEl,
+  toText: function (v) { return v === null || v === undefined ? '' : String(v); },
+  renderMarkdown: function (md) { return String(md || ''); },
+  toast: function () {},
+  copyText: function () { return Promise.resolve(false); },
+  Math: Math,
+  Number: Number,
+  String: String,
+  Array: Array,
+  Object: Object,
+  JSON: JSON
+};
+vm.createContext(sandbox);
+try {
+  vm.runInContext(code, sandbox, { timeout: 5000 });
+} catch (err) {
+  console.log(JSON.stringify({ ok: false, error: 'TableUI 执行失败: ' + err.message }));
+  process.exit(0);
+}
+
+var pane = {
+  name: 'primary',
+  el: paneEl,
+  canvasPane: canvasPane,
+  canvasRoot: canvasRoot,
+  viewer: { drawer: {}, drawerSeq: 0, tables: {}, tableSeq: 0 }
+};
+
+paneEl.addEventListener('click', function (ev) {
+  var el = ev.target && ev.target.closest ? ev.target.closest('[data-drawer]') : null;
+  if (!el) return;
+  var payload = pane.viewer.drawer[el.getAttribute('data-drawer')];
+  if (payload && typeof sandbox.openDrawer === 'function') sandbox.openDrawer(payload);
+});
+
+var html = sandbox.renderTable(pane, data.section);
+canvasRoot.innerHTML = html;
+sandbox.bindTables(pane);
+
+var card = canvasRoot.querySelector('.tbl-card');
+var tip = card ? card.querySelector('.tbl-tip') : null;
+var scrollBox = card ? card.querySelector('.tbl-scroll') : null;
+var noteEls = card ? card.querySelectorAll('.tbl-cell-note') : [];
+var rows = card ? card.querySelectorAll('tbody tr') : [];
+var plainTd = rows[0] ? rows[0].querySelectorAll('td')[2] : null;
+
+if (tip) {
+  tip.offsetWidth = 240;
+  tip.offsetHeight = 48;
+}
+
+var out = {
+  hasCard: !!card,
+  hasTip: !!tip,
+  tipRole: tip ? tip.getAttribute('role') : null,
+  tipHiddenInit: tip ? tip.hidden : null,
+  noteCount: noteEls.length,
+  firstNoteAttrs: noteEls[0] ? {
+    dataNote: noteEls[0].getAttribute('data-note'),
+    hasTitle: noteEls[0].hasAttribute('title'),
+    tabindex: noteEls[0].getAttribute('tabindex'),
+    ariaLabel: noteEls[0].getAttribute('aria-label') || ''
+  } : null,
+  xssNoteAttrs: noteEls[1] ? {
+    dataNote: noteEls[1].getAttribute('data-note'),
+    hasTitle: noteEls[1].hasAttribute('title'),
+    injectedImgs: card.querySelectorAll('img').length,
+    injectedScripts: card.querySelectorAll('script').length
+  } : null
+};
+
+if (card && tip && noteEls.length >= 2) {
+  noteEls[0]._rect = { left: 200, top: 300, right: 310, bottom: 320, width: 110, height: 20 };
+  noteEls[1]._rect = { left: 200, top: 20, right: 330, bottom: 40, width: 130, height: 20 };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  out.afterMouseOver = {
+    hidden: tip.hidden,
+    text: tip.textContent,
+    left: tip.style.left || '',
+    top: tip.style.top || ''
+  };
+
+  noteEls[1].dispatchEvent({ type: 'mousemove', clientX: 230, clientY: 30 });
+  out.afterMouseMoveSecond = {
+    hidden: tip.hidden,
+    text: tip.textContent,
+    top: tip.style.top || ''
+  };
+
+  if (plainTd) plainTd.dispatchEvent({ type: 'mousemove', clientX: 400, clientY: 310 });
+  out.afterPlainMouseMove = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  noteEls[0].dispatchEvent({ type: 'mouseout', relatedTarget: plainTd || card });
+  out.afterMouseOut = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  card.dispatchEvent({ type: 'mouseleave' });
+  out.afterMouseLeave = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'focusin' });
+  out.afterFocusIn = { hidden: tip.hidden, text: tip.textContent };
+  noteEls[0].dispatchEvent({ type: 'focusout', relatedTarget: card });
+  out.afterFocusOut = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  if (scrollBox) scrollBox.dispatchEvent({ type: 'scroll' });
+  out.afterInnerScroll = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  canvasPane.dispatchEvent({ type: 'scroll' });
+  out.afterPaneScroll = { hidden: tip.hidden };
+
+  noteEls[0].dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  var tblState = pane.viewer.tables[card.getAttribute('data-tbl-id')];
+  sandbox.repaintTableCard(card, tblState);
+  out.afterRepaint = { hidden: tip.hidden };
+
+  var refreshedNote = card.querySelectorAll('.tbl-cell-note')[0];
+  if (refreshedNote) refreshedNote._rect = { left: 200, top: 300, right: 310, bottom: 320, width: 110, height: 20 };
+  if (refreshedNote) refreshedNote.dispatchEvent({ type: 'mouseover', clientX: 220, clientY: 310 });
+  var clickAccepted = refreshedNote ? refreshedNote.dispatchEvent({ type: 'click' }) : false;
+  out.afterDrawerClick = {
+    clickAccepted: clickAccepted,
+    drawerOpen: drawerEl.classList.contains('open'),
+    drawerTitle: documentMock.querySelector('#drawer-title').textContent,
+    tipHidden: tip.hidden
+  };
+}
+
+console.log(JSON.stringify({ ok: true, result: out }));
+"""
+
+
+def _run_node_driver(
+    driver_src: str, code_src: str, payload: dict, workdir: Path, prefix: str, missing_msg: str
+) -> dict:
     node = shutil.which("node")
     if not node:
-        return {"ok": False, "error": "node 未安装，无法跑表格断言"}
-    start = "/* ==== VR_TABLE_CORE_START ==== */"
-    end = "/* ==== VR_TABLE_CORE_END ==== */"
-    if start not in page or end not in page:
-        return {"ok": False, "error": "PAGE_HTML 缺少表格核心标记"}
-    core = page.split(start, 1)[1].split(end, 1)[0]
-
-    core_path = workdir / "table_core.js"
-    data_path = workdir / "table_payload.json"
-    driver_path = workdir / "table_driver.js"
-    core_path.write_text(core, encoding="utf-8")
+        return {"ok": False, "error": missing_msg}
+    code_path = workdir / f"{prefix}.js"
+    data_path = workdir / f"{prefix}_payload.json"
+    driver_path = workdir / f"{prefix}_driver.js"
+    code_path.write_text(code_src, encoding="utf-8")
     data_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    driver_path.write_text(TABLE_DRIVER, encoding="utf-8")
-
+    driver_path.write_text(driver_src, encoding="utf-8")
     try:
         proc = subprocess.run(
-            [node, str(driver_path), str(core_path), str(data_path)],
+            [node, str(driver_path), str(code_path), str(data_path)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -779,6 +1284,38 @@ def run_table_core(page: str, payload: dict, workdir: Path) -> dict:
     except ValueError:
         err = proc.stderr.decode("utf-8", errors="replace")[:300]
         return {"ok": False, "error": f"node 输出无法解析: {out[:200]} {err}"}
+
+
+def run_table_ui(page: str, payload: dict, workdir: Path) -> dict:
+    """抽出 PAGE_HTML 里的表格 DOM 渲染与事件绑定代码，在模拟 DOM 的 node vm 沙箱里实跑。"""
+    t_start = "/* ==== VR_TABLE_CORE_START ==== */"
+    t_end = "/* ==== VR_TABLE_CORE_END ==== */"
+    u_start = "/* ==== VR_TABLE_UI_START ==== */"
+    u_end = "/* ==== VR_TABLE_UI_END ==== */"
+    if t_start not in page or t_end not in page:
+        return {"ok": False, "error": "PAGE_HTML 缺少表格核心标记"}
+    if u_start not in page or u_end not in page:
+        return {"ok": False, "error": "PAGE_HTML 缺少表格 UI 标记"}
+    esc_block = "function escapeHtml" + page.split("function escapeHtml", 1)[1].split("function toText", 1)[0]
+    core_block = page.split(t_start, 1)[1].split(t_end, 1)[0]
+    drawer_block = "function registerDrawer" + page.split("function registerDrawer", 1)[1].split("/* ---------- Visual Canvas ---------- */", 1)[0]
+    ui_block = page.split(u_start, 1)[1].split(u_end, 1)[0]
+    bundle = "\n".join([esc_block, core_block, drawer_block, ui_block])
+    return _run_node_driver(
+        TABLE_UI_DRIVER, bundle, payload, workdir, "table_ui", "node 未安装，无法跑表格 UI 断言"
+    )
+
+
+def run_table_core(page: str, payload: dict, workdir: Path) -> dict:
+    """抽出 PAGE_HTML 里的纯表格核心，在本机 node 的 vm 沙箱里实跑。"""
+    start = "/* ==== VR_TABLE_CORE_START ==== */"
+    end = "/* ==== VR_TABLE_CORE_END ==== */"
+    if start not in page or end not in page:
+        return {"ok": False, "error": "PAGE_HTML 缺少表格核心标记"}
+    core = page.split(start, 1)[1].split(end, 1)[0]
+    return _run_node_driver(
+        TABLE_DRIVER, core, payload, workdir, "table", "node 未安装，无法跑表格断言"
+    )
 
 
 CHART_DRIVER = r"""
@@ -2471,6 +3008,270 @@ def main() -> int:
               and "\\#" in escaped[2] and "\\$" in escaped[2],
               str(escaped))
 
+        filter_cols = [
+            {"key": "model", "label": "Model"},
+            {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
+            {"key": "lat", "label": "Lat", "higher_is_better": False, "decimals": 1},
+        ]
+        filter_defs = [
+            {"key": "baseline", "label": "基线"},
+            {"key": "main", "label": "主方法"},
+            {"key": "ablation", "label": "消融"},
+        ]
+        filter_rows = [
+            {"id": "ext1", "model": "Ext-1", "acc": 68.0, "lat": 85.0, "tags": ["baseline"]},
+            {"id": "base", "model": "Base-A", "acc": 70.2, "lat": 90.0,
+             "category": "baseline", "is_baseline": True},
+            {"id": "m1", "model": "Model-A", "acc": 76.5, "lat": 95.0,
+             "tags": ["main", "main"], "divider_before": True},
+            {"id": "a1", "model": "Abl-NoReg", "acc": 74.1, "lat": 80.0,
+             "tags": ["ablation"], "divider_before": True},
+            {"id": "a2", "model": "Abl-Tiny", "acc": 72.3, "lat": 72.0,
+             "category": "ablation"},
+        ]
+        norm_rows_res = run_table_core(
+            page, {"op": "normalize_rows", "rows": filter_rows}, geo_dir)
+        norm_rows = (norm_rows_res.get("result") or {}).get("rows") or []
+        check("normalizeRows 标准化 tags 并支持 category 字符串回退",
+              len(norm_rows) == 5
+              and norm_rows[1].get("tags") == ["baseline"]
+              and norm_rows[2].get("tags") == ["main"]
+              and norm_rows[4].get("tags") == ["ablation"],
+              str(norm_rows_res))
+
+        infer_auto = run_table_core(page, {
+            "op": "infer_columns",
+            "rows": [{"id": "r0", "model": "M", "acc": 80.0,
+                      "tags": ["main"], "category": "main", "is_baseline": False}],
+        }, geo_dir)
+        infer_keys = [c.get("key") for c in (infer_auto.get("result") or {}).get("columns") or []]
+        check("inferColumns 省略 columns 时自动排除 tags 与 category",
+              infer_keys == ["model", "acc"], str(infer_auto))
+
+        infer_explicit = run_table_core(page, {
+            "op": "infer_columns",
+            "columns": [{"key": "category", "label": "Cat"}, {"key": "acc", "label": "Acc"}],
+            "rows": [{"id": "r0", "category": "main", "acc": 80.0}],
+        }, geo_dir)
+        infer_exp_keys = [c.get("key") for c in (infer_explicit.get("result") or {}).get("columns") or []]
+        check("inferColumns 显式声明 category 列时保留",
+              infer_exp_keys == ["category", "acc"], str(infer_explicit))
+
+        nf_res = run_table_core(page, {
+            "op": "normalize_filters",
+            "filters": filter_defs,
+            "filter_presets": [
+                {"key": "core", "label": "主表", "values": ["baseline", "main", "ghost"]},
+                {"key": "empty", "label": "无效", "values": ["ghost"]},
+            ],
+            "default_filters": ["baseline", "main", "ghost"],
+        }, geo_dir)
+        nf_out = nf_res.get("result") or {}
+        check("normalizeFilters/Presets/default_filters 校验并过滤无效 key",
+              nf_out.get("defaults") == ["baseline", "main"]
+              and len(nf_out.get("presets") or []) == 1
+              and (nf_out.get("presets") or [{}])[0].get("values") == ["baseline", "main"],
+              str(nf_res))
+
+        sel_core = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["baseline", "main"],
+            "baselineId": "base", "pinBaseline": True,
+        }, geo_dir)
+        sel_core_res = sel_core.get("result") or {}
+        check("selectRows 默认主表过滤匹配 baseline + main 且保留原序与可见列排名",
+              sel_core_res.get("rows") == ["ext1", "base", "m1"]
+              and sel_core_res.get("excluded") is False
+              and sel_core_res.get("ranks", {}).get("acc") == {"best": 76.5, "second": 70.2}
+              and sel_core_res.get("ranks", {}).get("lat") == {"best": 85.0, "second": 90.0},
+              str(sel_core))
+
+        sel_abl_pin = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["ablation"],
+            "baselineId": "base", "pinBaseline": True,
+        }, geo_dir)
+        sel_abl_pin_res = sel_abl_pin.get("result") or {}
+        check("selectRows 排除基线且 pinBaseline=true 时置顶基线并重算排名",
+              sel_abl_pin_res.get("rows") == ["base", "a1", "a2"]
+              and sel_abl_pin_res.get("excluded") is True
+              and sel_abl_pin_res.get("ranks", {}).get("acc") == {"best": 74.1, "second": 72.3}
+              and sel_abl_pin_res.get("ranks", {}).get("lat") == {"best": 72.0, "second": 80.0},
+              str(sel_abl_pin))
+
+        sel_abl_nopin = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["ablation"],
+            "baselineId": "base", "pinBaseline": False,
+        }, geo_dir)
+        check("selectRows pinBaseline=false 时不包含被排除的基线",
+              (sel_abl_nopin.get("result") or {}).get("rows") == ["a1", "a2"],
+              str(sel_abl_nopin))
+
+        sel_all_query = run_table_core(page, {
+            "op": "select_rows", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": [], "query": "abl-",
+            "baselineId": "base", "pinBaseline": True,
+            "sortKey": "acc", "sortDir": "asc",
+        }, geo_dir)
+        check("selectRows 空 activeFilters 视为全部并在其上叠加搜索与排序",
+              (sel_all_query.get("result") or {}).get("rows") == ["a2", "a1"]
+              and (sel_all_query.get("result") or {}).get("excluded") is False,
+              str(sel_all_query))
+
+        meta_res = run_table_core(page, {
+            "op": "filter_meta", "rows": filter_rows, "filters": filter_defs,
+            "activeFilters": ["main", "baseline"], "presetValues": ["baseline", "main"],
+        }, geo_dir)
+        meta_out = meta_res.get("result") or {}
+        check("countByFilter 统计各分类行数且 isPresetActive 顺序无关",
+              meta_out.get("counts") == {"total": 5, "counts": {"baseline": 2, "main": 1, "ablation": 2}}
+              and meta_out.get("presetActive") is True,
+              str(meta_res))
+
+        exp_vis = run_table_core(page, {
+            "op": "export_visible", "rows": filter_rows, "columns": filter_cols,
+            "activeFilters": ["ablation"],
+            "baselineId": "base", "pinBaseline": False,
+            "sortKey": "acc", "sortDir": "desc",
+        }, geo_dir)
+        exp_out = exp_vis.get("result") or {}
+        latex_vis = exp_out.get("latex") or ""
+        md_vis = exp_out.get("markdown") or ""
+        csv_vis = exp_out.get("csv") or ""
+        check("可见切片导出仅包含筛选后行、使用切片排名且首行不输出多余 midrule",
+              exp_out.get("rows") == ["a1", "a2"]
+              and "Model-A" not in latex_vis and "Base-A" not in latex_vis
+              and "\\textbf{74.1}" in latex_vis and "\\underline{72.3}" in latex_vis
+              and latex_vis.count("\\midrule") == 1
+              and "**74.1**" in md_vis and "Model-A" not in md_vis
+              and "Abl-NoReg" in csv_vis and "Base-A" not in csv_vis,
+              f"rows={exp_out.get('rows')} latex={latex_vis!r}")
+
+        rec_keep = run_table_core(page, {
+            "op": "reconcile_filters",
+            "saved": {"hasFilters": True, "activeFilters": ["ablation", "removed"], "pinBaseline": False},
+            "current": {"filters": filter_defs, "activeFilters": ["baseline", "main"], "pinBaseline": True},
+        }, geo_dir)
+        rec_all = run_table_core(page, {
+            "op": "reconcile_filters",
+            "saved": {"hasFilters": True, "activeFilters": [], "pinBaseline": True},
+            "current": {"filters": filter_defs, "activeFilters": ["baseline", "main"], "pinBaseline": True},
+        }, geo_dir)
+        rec_upgrade = run_table_core(page, {
+            "op": "reconcile_filters",
+            "saved": {"hasFilters": False, "activeFilters": [], "pinBaseline": False},
+            "current": {"filters": filter_defs, "activeFilters": ["baseline", "main"], "pinBaseline": True},
+        }, geo_dir)
+        check("reconcileFilterState 跨 SSE 刷新保留有效筛选、全部态与 pinBaseline，并对新加 filters 采用默认预设",
+              (rec_keep.get("result") or {}).get("state") == {"activeFilters": ["ablation"], "pinBaseline": False}
+              and (rec_all.get("result") or {}).get("state") == {"activeFilters": [], "pinBaseline": True}
+              and (rec_upgrade.get("result") or {}).get("state") == {"activeFilters": ["baseline", "main"], "pinBaseline": True},
+              f"keep={rec_keep} all={rec_all} upg={rec_upgrade}")
+
+        tip_pos_res = run_table_core(page, {
+            "op": "tip_pos",
+            "cases": [
+                {"anchor": {"left": 200, "top": 300, "right": 310, "bottom": 320, "width": 110, "height": 20},
+                 "tip": {"width": 240, "height": 48},
+                 "viewport": {"width": 1200, "height": 800},
+                 "container": {"left": 40, "top": 100, "right": 1160, "bottom": 600}},
+                {"anchor": {"left": 200, "top": 20, "right": 310, "bottom": 40, "width": 110, "height": 20},
+                 "tip": {"width": 240, "height": 48},
+                 "viewport": {"width": 1200, "height": 800},
+                 "container": {"left": 40, "top": 100, "right": 1160, "bottom": 600}},
+                {"anchor": {"left": 1080, "top": 300, "right": 1150, "bottom": 320, "width": 70, "height": 20},
+                 "tip": {"width": 260, "height": 48},
+                 "viewport": {"width": 1200, "height": 800},
+                 "container": {"left": 40, "top": 100, "right": 1160, "bottom": 600}},
+                {"anchor": {"left": 2, "top": 300, "right": 50, "bottom": 320, "width": 48, "height": 20},
+                 "tip": {"width": 280, "height": 50},
+                 "viewport": {"width": 320, "height": 500},
+                 "container": {"left": 20, "top": 60, "right": 290, "bottom": 400}},
+                {"anchor": {"left": 200, "top": 760, "right": 310, "bottom": 780, "width": 110, "height": 20},
+                 "tip": {"width": 240, "height": 48},
+                 "viewport": {"width": 1200, "height": 800}},
+                {"anchor": {"left": 0, "top": 0, "right": 0, "bottom": 0, "width": 0, "height": 0},
+                 "pointer": {"x": 300, "y": 200},
+                 "tip": {"width": 200, "height": 40},
+                 "viewport": {"width": 1200, "height": 800}},
+            ],
+        }, geo_dir)
+        tip_cases = (tip_pos_res.get("result") or {}).get("cases") or []
+        check("computeTipPosition 覆盖上方锚定、顶边翻转、左右夹紧与指针回退",
+              len(tip_cases) == 6
+              and tip_cases[0] == {"left": 200, "top": 244, "placement": "top"}
+              and tip_cases[1] == {"left": 200, "top": 48, "placement": "bottom"}
+              and tip_cases[2] == {"left": 892, "top": 244, "placement": "top"}
+              and tip_cases[3] == {"left": 8, "top": 242, "placement": "top"}
+              and tip_cases[4] == {"left": 200, "top": 704, "placement": "top"}
+              and tip_cases[5] == {"left": 312, "top": 148, "placement": "top"},
+              str(tip_pos_res))
+
+        xss_note = '<img src=x onerror=alert(1)>" onmouseover="alert(2) & \'raw\''
+        recipe_note = "1x Backbone + Shared Adapter Distill (MLP)\n主表方法对比"
+        ui_res = run_table_ui(page, {
+            "section": {
+                "type": "table",
+                "title": "Hover & Drawer 联动验证",
+                "columns": [
+                    {"key": "model", "label": "Model"},
+                    {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
+                ],
+                "rows": [
+                    {"id": "model_b",
+                     "model": {"value": "Model-B", "note": recipe_note},
+                     "acc": 78.4,
+                     "details": "Full recipe provenance"},
+                    {"id": "xss_row",
+                     "model": {"value": "XSSProbe", "note": xss_note},
+                     "acc": 71.2,
+                     "details": "Safety check"},
+                ],
+            }
+        }, geo_dir)
+        ui_out = ui_res.get("result") or {}
+        first_attrs = ui_out.get("firstNoteAttrs") or {}
+        xss_attrs = ui_out.get("xssNoteAttrs") or {}
+        check("tableCellHtml 输出 data-note / tabindex / aria-label 且去除原生 title 避免双弹窗",
+              ui_res.get("ok") is True and ui_out.get("hasTip") is True
+              and ui_out.get("tipRole") == "tooltip" and ui_out.get("tipHiddenInit") is True
+              and first_attrs.get("dataNote") == recipe_note
+              and first_attrs.get("hasTitle") is False
+              and first_attrs.get("tabindex") == "0"
+              and recipe_note in (first_attrs.get("ariaLabel") or ""),
+              str(ui_res))
+        check("data-note 与 .tbl-tip 对 XSS 载荷完整转义且纯文本渲染",
+              xss_attrs.get("dataNote") == xss_note
+              and xss_attrs.get("hasTitle") is False
+              and xss_attrs.get("injectedImgs") == 0
+              and xss_attrs.get("injectedScripts") == 0
+              and (ui_out.get("afterMouseMoveSecond") or {}).get("text") == xss_note,
+              str(ui_res))
+        check(".tbl-tip 响应 mouseover/mousemove/mouseout/mouseleave/focusin/focusout 与滚动/重绘隐藏",
+              (ui_out.get("afterMouseOver") or {}).get("hidden") is False
+              and (ui_out.get("afterMouseOver") or {}).get("text") == recipe_note
+              and (ui_out.get("afterMouseOver") or {}).get("top") == "244px"
+              and (ui_out.get("afterMouseMoveSecond") or {}).get("hidden") is False
+              and (ui_out.get("afterMouseMoveSecond") or {}).get("top") == "48px"
+              and (ui_out.get("afterPlainMouseMove") or {}).get("hidden") is True
+              and (ui_out.get("afterMouseOut") or {}).get("hidden") is True
+              and (ui_out.get("afterMouseLeave") or {}).get("hidden") is True
+              and (ui_out.get("afterFocusIn") or {}).get("hidden") is False
+              and (ui_out.get("afterFocusIn") or {}).get("text") == recipe_note
+              and (ui_out.get("afterFocusOut") or {}).get("hidden") is True
+              and (ui_out.get("afterInnerScroll") or {}).get("hidden") is True
+              and (ui_out.get("afterPaneScroll") or {}).get("hidden") is True
+              and (ui_out.get("afterRepaint") or {}).get("hidden") is True,
+              str(ui_res))
+        drawer_click = ui_out.get("afterDrawerClick") or {}
+        check("点击含 note 与 details 的行不拦截 data-drawer 抽屉打开且自动收起 .tbl-tip",
+              drawer_click.get("clickAccepted") is True
+              and drawer_click.get("drawerOpen") is True
+              and drawer_click.get("drawerTitle") == "Model-B"
+              and drawer_click.get("tipHidden") is True,
+              str(ui_res))
+
         print("\n[16d] 图表核心（Node VM）")
         scale_case = run_chart_core(page, {
             "op": "scale", "min": 0, "max": 100, "ticks": 5, "includeZero": True}, geo_dir)
@@ -2880,8 +3681,81 @@ def main() -> int:
                       "function bindTables", "function bindCharts", "toLatex", "toMarkdown",
                       "toCsv", "tbl-base-btn", "tbl-export-preview", "chart-tip", "chart-pill",
                       "cv-sections", '.cv-section[data-span="1"]', "--vc-0", "prose-card",
-                      "navigator.clipboard", "data-tcol", "data-tact", "hiddenSeries"):
+                      "navigator.clipboard", "data-tcol", "data-tact", "hiddenSeries",
+                      "tbl-filter-bar", "tbl-pill", "tbl-pin-base", "tbl-pill-count",
+                      "data-tfilter", "data-tpreset", "data-tfilter-all", "置顶参照基线",
+                      "TableCore.selectRows", "TableCore.reconcileFilterState",
+                      "TableCore.inferColumns", "TableCore.countByFilter",
+                      "rowIdx > 0 && row.divider_before",
+                      ".exp-tbl tbody tr.divider:first-child td",
+                      ".tbl-pill:active", "activeFilters", "pinBaseline",
+                      "filters: data.filters",
+                      ".tbl-tip", "TableCore.computeTipPosition",
+                      "data-note", "white-space: normal", "word-break: break-word",
+                      "focusin", "focusout", "mouseover", "mouseout"):
             check(f"v6 页面包含 {token}", token in sci_page)
+        cell_fn_src = sci_page.split("function tableCellHtml", 1)[1].split("function tableVisibleRows", 1)[0]
+        tbl_tip_css = sci_page.split(".tbl-tip {", 1)[1].split("}", 1)[0] if ".tbl-tip {" in sci_page else ""
+        check("tableCellHtml 不输出原生 title 且 .tbl-tip 样式复用 chart-tip 令牌并禁用 pointer-events",
+              'title="' not in cell_fn_src and 'data-note="' in cell_fn_src
+              and "var(--bg-elev)" in tbl_tip_css
+              and "var(--border-strong)" in tbl_tip_css
+              and "var(--shadow)" in tbl_tip_css
+              and "pointer-events: none" in tbl_tip_css
+              and "white-space: normal" in tbl_tip_css
+              and "word-break: break-word" in tbl_tip_css,
+              f"cell={cell_fn_src[:180]} css={tbl_tip_css[:180]}")
+
+        filtered_canvas = {
+            "headline": "带分类筛选的实验对比表",
+            "sections": [
+                {
+                    "type": "table",
+                    "title": "主表与消融",
+                    "baseline_id": "base",
+                    "filters": [
+                        {"key": "baseline", "label": "基线方法"},
+                        {"key": "main", "label": "主方法"},
+                        {"key": "ablation", "label": "消融实验"},
+                    ],
+                    "filter_presets": [
+                        {"key": "core", "label": "主表", "values": ["baseline", "main"]},
+                    ],
+                    "default_filters": ["baseline", "main"],
+                    "columns": [
+                        {"key": "model", "label": "Model"},
+                        {"key": "acc", "label": "Acc", "higher_is_better": True, "decimals": 1},
+                    ],
+                    "rows": [
+                        {"id": "base", "model": "Base-A", "acc": 70.2,
+                         "category": "baseline", "is_baseline": True},
+                        {"id": "ours", "model": "Model-Main", "acc": 76.8,
+                         "tags": ["main"], "divider_before": True},
+                        {"id": "abl", "model": "Model-Abl", "acc": 74.1,
+                         "tags": ["ablation"], "divider_before": True},
+                    ],
+                },
+                {
+                    "type": "table",
+                    "title": "无筛选普通表",
+                    "columns": [{"key": "name", "label": "Name"}, {"key": "val", "label": "Val"}],
+                    "rows": [{"id": "p1", "name": "Item 1", "val": 10}],
+                },
+            ],
+        }
+        code, ft_pub = publish(
+            port, cache, json.dumps(filtered_canvas, ensure_ascii=False), "筛选表格")
+        check("带 filters 的表格画布发布成功且无 warnings",
+              code == 0 and ft_pub.get("ok") is True and not ft_pub.get("warnings"),
+              str(ft_pub)[:400])
+        status, ft_latest = get_json(f"{base}/api/latest")
+        ft_secs = json.loads(ft_latest.get("content") or "{}").get("sections") or []
+        check("带 filters 表格与普通表格共存且元数据完整",
+              status == 200 and len(ft_secs) == 2
+              and ft_secs[0].get("default_filters") == ["baseline", "main"]
+              and len(ft_secs[0].get("filter_presets") or []) == 1
+              and "filters" not in ft_secs[1],
+              str(ft_secs)[:400])
         check("normalizeCanvas 支持 table / chart / prose 简写",
               "Array.isArray(data.columns) && Array.isArray(data.rows)" in sci_page
               and "Array.isArray(data.matrix)" in sci_page

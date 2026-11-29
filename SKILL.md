@@ -345,7 +345,8 @@ JSON
 | `span`（card） | `1` `2` | Bento 列宽，4 列栅格 |
 | `span`（section） | `1` `2` | 桌面两列栅格中占 1 列或整行；分屏与窄屏自动回落整行 |
 | `columns[]` | `key` / `label` / `align` / `highlight` / `higher_is_better` / `decimals` / `unit` / `delta_unit` / `bar` / `max` | 表格列定义；`higher_is_better` 同时决定最优方向与 Δ 色调；`bar: true` 时该列渲染行内进度条，`max` 为满格值（缺省 100） |
-| `rows[]` | `id` / `cells` / `is_baseline` / `emphasis` / `divider_before` / `details` / `files` | 单元格可写原始值，或 `{value, display, note, status, bar, max, sub}` 对象；`sub` 是小字副行，导出只取数值 |
+| `rows[]` | `id` / `cells` / `is_baseline` / `emphasis` / `divider_before` / `tags` / `category` / `details` / `files` | 单元格可写原始值，或 `{value, display, note, status, bar, max, sub}` 对象；`note` 悬停/聚焦即刻弹出轻量浮层；`sub` 是小字副行，导出只取数值；`tags`（或字符串 `category` 回退）供分类筛选且不参与自动推断列 |
+| `filters` / `filter_presets` / `default_filters` | `[{key,label}]` / `[{key,label,values}]` / `string[]` | 表格可选分类筛选栏与预设组；省略 `filters` 时不渲染筛选条，筛选后动态重算可见行最优/次优并导出当前可见行 |
 | `chart_type` | `bar` `line` `scatter` `heatmap` | 图表类型，缺省 `bar` |
 | `scores` | `{维度: 1..5}` | 渲染为进度条，不用写文字形容高低 |
 | `layer` | 整数，从 0 开始 | 缺省时按 edges 拓扑排序自动分层 |
@@ -431,7 +432,7 @@ python3 ${SKILL_DIR}/scripts/publish.py \
 科研表格与图表交互（全部离线，无第三方图表库）：
 
 - **双列栅格**：桌面按两列排布，`span: 1` 的 section 并排；分屏或窄屏自动回落单列。
-- **表格**：点表头排序（缺失值永远沉底），搜索框只重绘 `tbody` 不丢焦点；`设为基准` 按钮就地切换 Δ 对比行，点行本身才打开抽屉；`bar: true` 的列渲染行内进度条（`max` 满格 + `sub` 小字副行），导出时只取数值；`LaTeX` 输出 `booktabs` 的 `\toprule / \midrule / \textbf / \underline / \multicolumn`，`Markdown` 与 `CSV` 按 RFC 4180 转义。剪贴板不可用时，导出内容始终显示在表格下方的预览框里。
+- **表格**：点表头排序（缺失值永远沉底），搜索框只重绘 `tbody` 不丢焦点；配置 `filters` / `filter_presets` / `default_filters` 与行级 `tags`（或 `category`）时展示紧凑多选筛选条与 `置顶参照基线` 开关，并按当前可见切片重算最优/次优高亮与 `LaTeX` / `Markdown` / `CSV` 导出；`设为基准` 按钮就地切换 Δ 对比行，带 `note` 的单元格悬停/聚焦即刻弹出轻量浮层且不拦截点行打开抽屉；`bar: true` 的列渲染行内进度条（`max` 满格 + `sub` 小字副行），导出时只取数值；`LaTeX` 输出 `booktabs` 的 `\toprule / \midrule / \textbf / \underline / \multicolumn`，`Markdown` 与 `CSV` 按 RFC 4180 转义。剪贴板不可用时，导出内容始终显示在表格下方的预览框里。
 - **图表**：柱状/折线图例可点击隐藏系列，折线在 `null` 处自动断线；散点可选 `pareto` 前沿并显示标签；热力按 `scale_mode`（`max_good` / `min_good` / `neutral`）着色。`details` / `files` 挂在系列、散点或热力格上即可点击进抽屉。
 - **长文**：`prose` 直接复用 Markdown 渲染与表格包裹逻辑，链接自动 `target="_blank"`。
 
