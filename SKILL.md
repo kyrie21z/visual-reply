@@ -1,6 +1,6 @@
 ---
 name: visual-reply
-description: Visual-First 交互画布：把结论、架构、方案对比、执行计划、实验表格与图表发布为本机可视化网页。JSON 画布（拓扑图 / 对比评分 / Bento / 步骤条 / KPI / 科研表格 / 柱线散点热力 / 长文）、HTML Artifact 沙箱、Markdown 兼容三模式，详情折叠进右侧抽屉；多会话工作台自动识别 Agent 线程，左侧会话栏 + 焦点锁 + 分屏，终端只回传短结论与 http://127.0.0.1:18765 链接。
+description: Visual-First 交互画布：将结论、架构对比、探索流程、实验表格与自定义 HTML/SVG 图表发布到本机工作台（http://127.0.0.1:18765），支持混合画布、项目主题色、右侧抽屉与多会话分屏，终端只回传短结论与深链。
 ---
 
 # Visual Reply v7
@@ -18,8 +18,10 @@ python3 "${SKILL_DIR}/scripts/publish.py" --title "短标题" --format json --fi
 python3 "${SKILL_DIR}/scripts/publish.py" --board <id> --ttl 1200 --project "项目" --format json --file /tmp/board.json
 ```
 
-- 画布骨架：`{"headline": "≤30 字结论", "badges": [{"text","tone":"ok|warn|err|info"}], "sections": [...]}`；组件 `kpis` / `graph` / `comparison` / `bento` / `steps` / `table` / `chart` / `prose`，长解释全部塞 `details`。
-- 表格与图表：`table` 支持 `columns[]` + `rows[]`（单元格 `{value, display, note, status, bar, max, sub}`，`bar: true` 画行内进度条）；`chart` 的 `chart_type` 取 `bar` / `line` / `scatter` / `heatmap`，纯 SVG 离线渲染。
+- 画布骨架：`{"headline": "≤30 字结论", "deck": "一句副标题（可选）", "accent": "可选主题色名或#hex", "badges": [{"text","tone":"ok|warn|err|info"}], "sections": [...]}`；组件 `kpis` / `visual`（别名 `html`/`svg`） / `explorer` / `bars` / `graph` / `comparison` / `bento` / `steps` / `table` / `chart` / `prose`。
+- 混合画布与视觉路由：**架构/控制流/状态机/机理对比严禁用主观 1–5 分 `comparison` 进度条敷衍**，优先在 `sections[]` 或 `explorer.tabs[]` 内嵌 `visual`（自定义 HTML+SVG 并排拓扑图，直接用 `var(--bg)`/`--fg`/`--accent`/`--border`/`--ok`/`--warn`/`--err`，元素加 `data-vr-drawer="<key>"` 联动 `drawers` 抽屉）；`comparison` 仅用于有真实多维评测指标或硬属性取舍的场景。
+- 表格与图表：`table` 支持 `columns[]` + `rows[]`（单元格 `{value, display, note, status, bar, max, sub}`，`bar: true` 画行内进度条）；`bars` 画轻量横向对比柱状条（带 `baseline` 与 `delta`）；`chart` 的 `chart_type` 取 `bar` / `line` / `scatter` / `heatmap`，纯 SVG 离线渲染。
+- 项目主题色与 HTML 沙箱：不同项目按项目名自动分配独立主色（8 色亮/暗调色板，可用顶层 `accent` 覆盖）；带 ≥3 个标题区块时自动生成编号胶囊 TOC；`visual` 默认 Shadow DOM 样式隔离且自动继承主题变量（需脚本交互时设 `interactive: true` 进沙箱 iframe）；`--format html` 同样自动注入主题变量并实时同步。
 - 面板深链与健康：`?board=<id>` 聚焦、`?split=board:<id>` 右窗格分屏；有 TTL → `LIVE` / `STALE` / `OFFLINE`，`--board-status` 可覆盖为 `DONE` / `ALERT`（TTL=0 缺省 `BOARD`，`warn` → `WARN`）。
 - 硬上限与回执：`headline` ≤ 30 字、`node.label` ≤ 12 字、`edge.label` ≤ 10 字（超长只进 `warnings`，退出码仍为 0）；终端只回 3–6 行结论 + 完整未截断 `url`；压缩后复查只需读本文件 `1–40` 行，勿翻下文或 `server.py`。
 
@@ -56,15 +58,18 @@ python "${SKILL_DIR}/scripts/publish.py" --help
 
 ## Visual-First 输出准则（强制）
 
-1. **优先结构化，不要倾倒文字**
-   - 有结构的内容 → `--format json` 输出视觉画布（`graph` / `comparison` / `bento` / `steps` / `kpis` / `table` / `chart` / `prose`）
-   - 需要动效、自定义布局、交互演示 → `--format html` 输出 HTML Artifact
+1. **优先结构化与高直观可视化，拒绝文字墙与伪量化打分**
+   - 有结构的内容 → `--format json` 输出视觉画布（`kpis` / `visual` / `explorer` / `bars` / `graph` / `comparison` / `bento` / `steps` / `table` / `chart` / `prose`）
+   - **视觉路由硬约束（架构 / 流程 / 机理对比纠偏）**：
+     - 对比**架构拓扑、控制流、数据流、状态机、算法机理**时，**禁止用带主观 1–5 分 `scores` 进度条的 `comparison` 敷衍**（不要把真实架构图藏进 `details` 抽屉）。优先使用混合 **`visual`（HTML + 内联 SVG）** 区块同屏并排画出各方案的真实控制流/数据流结构（或用 `explorer` 逐方案切换内嵌 `visual` 图 + 对比矩阵），点击关键节点经 `data-vr-drawer` 在右侧抽屉展开深度推导与代码路径。
+     - **`comparison` 仅保留给具备真实多维数值/评测指标，或客观硬属性取舍的场景**。
+   - 整页高度定制动效/交互原型 → `--format html` 输出 HTML Artifact（可直接使用自动注入的 `var(--bg)`、`var(--fg)`、`var(--accent)` 等主题变量）
    - **严禁再把几百字纯 Markdown 长文直接丢给 visual-reply**。`--format md` 只用于：用户明确要长文阅读、内容本身就是文档、或需要 Mermaid 时序图。
 
-2. **两级信息密度**
-   - 画布上的 `label` / `title` / `summary` / `metric` **控制在 15 字以内**，只放结论与数字。
-   - 长解释、推导过程、代码片段、文件列表**全部放进 `details` 字段**，默认折叠在右侧抽屉里。
-   - 典型结构：`headline` 一句话结论 → `kpis` 关键数字 → `graph`/`comparison` 主体 → `details` 承载全部细节。
+2. **三层信息密度（减少被迫点抽屉）**
+   - **首屏锚点**：`headline`（≤30 字结论）+ 可选 `deck`（一句话背景/结论展开）+ `kpis` 大数字（30px）。
+   - **画布内交互探索**：多步骤流程、算法/架构机理、公式与伪代码对照优先用 `explorer`（Tab 切换 + 要点 + 代码/公式对照 + 迷你指标）或 `bars`（横向对比条）留在主画布，让用户点选即可看懂核心逻辑。
+   - **按需展开细节**：超长推导、完整日志、文件清单再放进 `details` / `files` 折叠到右侧抽屉。
 
 3. **长度硬规范（拓扑图必须遵守）**
 
@@ -205,7 +210,10 @@ JSON
 ```json
 {
   "title": "可选，缺省取 headline 作为标题",
-  "headline": "一句话核心结论，首屏最大字号",
+  "headline": "一句话核心结论，首屏最大字号（30px）",
+  "deck": "可选副标题：一句话交代范围、基线或阅读引导",
+  "accent": "可选：teal|indigo|terracotta|plum|emerald|cobalt|rose|amber 或 #rrggbb（缺省按项目自动分配）",
+  "toc": true,
   "badges": [
     "纯字符串也可",
     { "text": "决策就绪", "tone": "ok" }
@@ -216,6 +224,55 @@ JSON
       "title": "核心指标",
       "items": [
         { "label": "P99 延迟", "value": "82ms", "status": "ok", "note": "较基线 -34%" }
+      ]
+    },
+    {
+      "type": "visual",
+      "title": "三种架构控制流并排对比",
+      "caption": "点击任意架构节点在右侧抽屉查看推导与代码路径",
+      "css": ".grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.card{padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-soft)}.card.rec{border-color:var(--accent);background:var(--accent-soft)}",
+      "html": "<div class=\"grid\"><div class=\"card\" data-vr-drawer=\"plan-a\"><b>方案 A</b><p>静态一次性绑定</p></div><div class=\"card\" data-vr-drawer=\"plan-b\"><b>方案 B</b><p>常驻循环</p></div><div class=\"card rec\" data-vr-drawer=\"plan-c\"><b>方案 C（推荐）</b><p>两层分诊 + 确定性升级梯子</p></div></div>",
+      "drawers": {
+        "plan-c": {
+          "kicker": "推荐方案",
+          "title": "方案 C：核心数据流",
+          "tags": ["0-Token Probe", "PolicyGuard"],
+          "details": "### 核心数据流\n\n1. Deterministic Probe\n2. Fast Proposer\n3. Policy Guard",
+          "files": ["core/control.py"]
+        }
+      }
+    },
+    {
+      "type": "explorer",
+      "title": "核心机制探索",
+      "subtitle": "切换阶段查看要点、代码或内嵌 SVG 图解，无需频繁打开抽屉",
+      "tabs": [
+        {
+          "step": "01",
+          "label": "状态编码",
+          "badge": "O(N)",
+          "title": "将上下文压缩为固定槽位表示",
+          "summary": "每步只更新增量特征，避免全量重算。",
+          "points": ["输入经归一化对齐到 8px 栅格", "关键状态保留在主画布内联展示"],
+          "code": "z_t = Enc(o_t, h_{t-1})\nloss = mse(Dec(z_t), o_t)",
+          "code_label": "公式 / 伪代码",
+          "visual": { "svg": "<svg viewBox=\"0 0 240 60\"><rect x=\"4\" y=\"10\" width=\"72\" height=\"40\" rx=\"8\" fill=\"var(--accent-soft)\" stroke=\"var(--accent)\"/></svg>" },
+          "metrics": [{ "label": "压缩比", "value": "16×", "status": "ok" }],
+          "details": "可选：超长推导再放进右侧抽屉",
+          "files": ["scripts/server.py"]
+        }
+      ]
+    },
+    {
+      "type": "bars",
+      "title": "横向对比",
+      "unit": "%",
+      "max": 100,
+      "baseline": 72.0,
+      "baseline_label": "基线 72.0%",
+      "items": [
+        { "label": "Ours v2", "value": 88.4, "delta": "+16.4%", "tone": "accent", "note": "最优" },
+        { "label": "Baseline", "value": 72.0, "tone": "muted" }
       ]
     },
     {
@@ -410,7 +467,7 @@ python3 ${SKILL_DIR}/scripts/publish.py \
 
 | 模式 | 触发 | 交互 |
 | --- | --- | --- |
-| A · Visual Canvas | `format = json` | headline + badges + 8 类组件（kpis / graph / comparison / bento / steps / table / chart / prose）；顶部 `[视觉画布]` / `[原始数据]` 切换；悬停节点高亮上下游；点击节点/卡片/步骤/表格行/散点/热力格在右侧抽屉展开 `details` 与 `files`；表格支持排序、搜索、基准 Δ 与三种导出，图表支持图例开关与 tooltip；`Esc` 或 × 关闭 |
+| A · Visual Canvas | `format = json` | headline + deck + badges + 自动胶囊 TOC + 11 类组件（kpis / visual / explorer / bars / graph / comparison / bento / steps / table / chart / prose）；`visual` 支持在 JSON 中直接内嵌自定义 HTML/SVG（默认 Shadow DOM 隔离继承主题变量、`interactive: true` 进沙箱 iframe）并经 `data-vr-drawer` 联动右侧抽屉；表格支持排序、筛选、基准 Δ 与三种导出，图表支持图例开关与 tooltip；`Esc` 或点击遮罩关闭抽屉 |
 | B · HTML Artifact | `format = html` | 全屏 `<iframe sandbox="allow-scripts">` 渲染 `/artifact/latest`；顶部 `[全屏]` / `[源码]` 切换；查看历史时加载 `/artifact/history/<filename>` |
 | C · 兼容阅读 | `format = md` | 阅读 / 脑图 / 分屏三视图，Mermaid 图表、标题折叠、表格 |
 
@@ -421,8 +478,11 @@ python3 ${SKILL_DIR}/scripts/publish.py \
 | type | 视觉形态 | 适用 |
 | --- | --- | --- |
 | `kpis` | 横向指标卡，大数字 + 状态点 | 开门见山给关键数字 |
-| `graph` | 分层节点拓扑 + SVG 贝塞尔箭头 | 架构、调用链、依赖、状态流转 |
-| `comparison` | 方案卡 + 评分条 + 红绿标签 | 技术选型、方案取舍 |
+| `visual` | 混合画布自由 HTML/SVG 区块（默认 Shadow DOM 隔离继承主题变量，`interactive: true` 沙箱 iframe，`data-vr-drawer` 联动抽屉） | **架构选型并排拓扑、控制流/状态机对比、定制信息图 SVG、交互微件** |
+| `explorer` | 胶囊 Tab 切换 + 左要点/指标 + 右代码/公式或内嵌 `visual` 图解 | 替代抽屉长文：流程拆解、算法机理、多模块详解 |
+| `bars` | 横向对比柱状条 + 基准参考线 + Δ 胶囊 | 轻量化基准对照、权重/得分横向扫描 |
+| `graph` | 分层节点拓扑 + SVG 贝塞尔箭头 | 单一架构、调用链、依赖、状态流转 |
+| `comparison` | 方案卡 + 评分条 + 红绿标签 | **仅限有真实多维评测指标或客观硬属性取舍**（禁用于主观架构流程对比） |
 | `bento` | Bento 网格，可跨列 | 并列模块/能力总览 |
 | `steps` | 横向阶段进度条 | 迁移步骤、执行计划、排查路径 |
 | `table` | 科研表格：分组表头、最优/次优标记、基准 Δ、行内进度条、搜索排序、LaTeX/Markdown/CSV 导出 | 基准测试、消融实验、参数对照、进度看板 |
